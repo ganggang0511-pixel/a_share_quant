@@ -62,7 +62,22 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
         for c in pool_df["代码"]
     ]
     logger.info("获取 %d 只标的的 09:25 集合竞价数据…", len(symbols))
-    quotes = get_realtime_tx_quotes(symbols)
+    
+    # 集合竞价切片等待机制：A股09:25:00撮合，沪市/科创/创业板通常在 09:25:05~09:25:20 陆续完成广播
+    import time
+    quotes = {}
+    for attempt in range(8):  # 最多等待约16秒
+        quotes = get_realtime_tx_quotes(symbols)
+        valid_count = sum(1 for q in quotes.values() if q.get("open_price", 0) > 0)
+        if valid_count >= len(symbols) * 0.85:
+            break
+        now = datetime.now()
+        # 若在 09:24:50 ~ 09:25:30 之间且部分股票尚未产出开盘价，短暂休眠等待
+        if now.hour == 9 and (now.minute == 24 and now.second >= 50 or now.minute == 25 and now.second < 28):
+            logger.info("等待交易所 09:25 撮合切片广播... (已就绪 %d/%d，2秒后重试)", valid_count, len(symbols))
+            time.sleep(2)
+        else:
+            break
 
     evaluated = []
     for _, row in pool_df.iterrows():
@@ -124,7 +139,8 @@ def main():
     result_df = evaluate_auction_pool()
     if not result_df.empty:
         logger.info("\n===== 09:25 集合竞价决断排名（得分 >= 75 为强信号）=====\n%s", result_df.to_string(index=False))
-        trade_dir = DATA_DIR / "trade"
+        script_dir = Path(__file__).resolve().parent
+        trade_dir = script_dir / "data" / "trade"
         trade_dir.mkdir(parents=True, exist_ok=True)
         today_str = datetime.now().strftime("%Y%m%d")
         csv_history = trade_dir / f"sniper_result_{today_str}.csv"
