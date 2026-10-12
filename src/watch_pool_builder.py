@@ -95,11 +95,13 @@ def to_tx_symbol(code):
 @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=5))
 def _daily_stats(symbol: str):
     """Return (20‑day momentum, latest turnover %) for a given symbol.
-    Returns (None, None) on failure.
+    Only pulls the last 60 days of daily data (avoids 30-year full history download).
     """
     import akshare as ak
+    from datetime import timedelta
     try:
-        df = ak.stock_zh_a_daily(symbol=symbol, adjust="qfq")
+        start_d = (datetime.now() - timedelta(days=60)).strftime("%Y%m%d")
+        df = ak.stock_zh_a_daily(symbol=symbol, start_date=start_d, adjust="qfq")
         if df is None or len(df) < MOMENTUM_DAYS + 1:
             return None, None
         closes = df["close"].values
@@ -196,14 +198,23 @@ def apply_daily_filters(universe: pd.DataFrame) -> pd.DataFrame:
 
     liquid = valid[valid.apply(check_turnover, axis=1)]
     if len(liquid) < 15:
-        liquid = valid
+        logger.warning("达到换手率要求的标的不足 15 只 (%d 只)，适度放宽换手率底线至 2.5%%", len(liquid))
+        liquid = valid[valid["换手率"] >= 2.5]
+        if len(liquid) < 10:
+            logger.warning("放宽后依然不足 10 只，使用全量有效标的")
+            liquid = valid
 
-    cutoff = liquid["20日涨幅"].median()
-    selected = liquid[liquid["20日涨幅"] >= cutoff].copy()
+    # 关键改进：摒弃纯追高动量！
+    # 剔除 20日涨幅透支严重 (>35%) 的高位接盘标的
+    # 剔除 20日跌幅过深 (<-10%) 的阴跌弱势股
+    healthy_mom = liquid[(liquid["20日涨幅"] >= -0.05) & (liquid["20日涨幅"] <= 0.35)].copy()
+    if len(healthy_mom) < 15:
+        logger.info("健康动量区间标的不足 15 只，扩大到全量活跃池")
+        healthy_mom = liquid.copy()
 
-    # 提速优化：按 20日动量 与 换手活跃度综合优选前排最多 MAX_TICK_CANDIDATES (40) 只
-    # 将深度分笔计算耗时由 50 分钟缩短至 8 分钟
-    selected = selected.sort_values(by=["20日涨幅", "换手率"], ascending=[False, False]).head(MAX_TICK_CANDIDATES)
+    # 优选原则：短线温和放量、量价蓄势活跃 (按换手活跃度 60% + 适度动量 40% 综合优选)
+    healthy_mom["filter_rank"] = healthy_mom["换手率"].rank(pct=True) * 0.6 + healthy_mom["20日涨幅"].rank(pct=True) * 0.4
+    selected = healthy_mom.sort_values(by="filter_rank", ascending=False).head(MAX_TICK_CANDIDATES)
     return selected.reset_index(drop=True)
 
 def screen_one(row: pd.Series) -> dict:
@@ -211,6 +222,7 @@ def screen_one(row: pd.Series) -> dict:
     name = row["名称"]
     mv_yi = round(row["流通市值"] / 1e8, 1)
     base = {
+        "schema_version": "1.1",
         "代码": code,
         "名称": name,
         "流通市值": row["流通市值"],
@@ -243,6 +255,7 @@ def screen_one(row: pd.Series) -> dict:
         "主动买入比": round(aggr["aggression_ratio"], 4),
         "扫货次数": aggr["sweep_count"],
         "扫货金额(万)": aggr["sweep_amount_wan"],
+        "扫货占比": round(aggr.get("sweep_ratio", 0.0), 4),
         "得分项": "+".join(report.details["parts"].keys()) or "-",
     })
     return base

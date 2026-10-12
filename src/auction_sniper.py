@@ -63,18 +63,18 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
     ]
     logger.info("获取 %d 只标的的 09:25 集合竞价数据…", len(symbols))
     
-    # 集合竞价切片等待机制：A股09:25:00撮合，沪市/科创/创业板通常在 09:25:05~09:25:20 陆续完成广播
+    # 集合竞价切片等待机制：A股09:25:00撮合，沪市/科创/创业板通常在 09:25:05~09:25:25 陆续完成广播
     import time
     quotes = {}
-    for attempt in range(8):  # 最多等待约16秒
+    for attempt in range(15):  # 最多等待约30秒
         quotes = get_realtime_tx_quotes(symbols)
         valid_count = sum(1 for q in quotes.values() if q.get("open_price", 0) > 0)
         if valid_count >= len(symbols) * 0.85:
             break
         now = datetime.now()
-        # 若在 09:24:50 ~ 09:25:30 之间且部分股票尚未产出开盘价，短暂休眠等待
-        if now.hour == 9 and (now.minute == 24 and now.second >= 50 or now.minute == 25 and now.second < 28):
-            logger.info("等待交易所 09:25 撮合切片广播... (已就绪 %d/%d，2秒后重试)", valid_count, len(symbols))
+        # 宽容窗口：09:24:20 ~ 09:26:30
+        if now.hour == 9 and ((now.minute == 24 and now.second >= 20) or now.minute == 25 or (now.minute == 26 and now.second <= 30)):
+            logger.info("等待交易所 09:25 撮合切片广播... (已就绪 %d/%d，2秒后重试 [第%d/15次])", valid_count, len(symbols), attempt + 1)
             time.sleep(2)
         else:
             break
@@ -98,8 +98,11 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
         if is_above_poc:
             signals.append("开在POC上方")
 
-        # 竞价金额阈值（依据市值大小区分）
-        market_cap = row.get("流通市值", 0)
+        # 市值容错与自适应门槛 (支持 流通市值 与 流通市值(亿) 任意一列)
+        market_cap = float(row.get("流通市值", 0) or 0)
+        if market_cap <= 0 and "流通市值(亿)" in row:
+            market_cap = float(row.get("流通市值(亿)", 0) or 0) * 1e8
+
         amt_ok = amt >= (AUCTION_AMOUNT_THRESHOLD_LARGE if market_cap >= 2e10 else AUCTION_AMOUNT_THRESHOLD_SMALL)
         if amt_ok:
             signals.append("竞价抢筹达标")

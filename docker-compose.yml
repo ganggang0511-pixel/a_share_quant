@@ -10,7 +10,10 @@ services:
     environment:
       - TZ=Asia/Shanghai
     volumes:
-      # 持久化映射数据目录，确保容器重启或更新时股票池历史不丢失
-      - ./src/data/pool:/app/src/data/pool
-      - ./src/watch_pool_latest.csv:/app/src/watch_pool_latest.csv
-      - ./config/config.yaml:/app/config/config.yaml
+      # 持久化目录挂载（杜绝单文件挂载不存在时变成目录的 Docker 陷阱）
+      - ./src/data:/app/src/data
+      - ./logs:/app/logs
+      - ./config:/app/config
+    # 可选环境变量注入
+    env_file:
+      - .env

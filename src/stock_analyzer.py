@@ -33,6 +33,7 @@ class AggressionResult:
     sweep_volume: int
     sweep_count: int
     sweep_amount_wan: float
+    sweep_ratio: float = 0.0  # 大单扫货成交额占总买盘成交额的比例
 
 @dataclass
 class AnalyzerReport:
@@ -141,27 +142,32 @@ class StockAdvancedAnalyzer:
         active_sell = df[df[SIDE_COL] == "卖盘"]
         total_active_vol = active_buy[VOL_COL].sum() + active_sell[VOL_COL].sum()
         aggression_ratio = float(active_buy[VOL_COL].sum() / total_active_vol) if total_active_vol > 0 else 0.5
+        
         # 市值自适应大单扫货门槛：>=200亿使用大盘阈值(50万)，<200亿使用中小盘阈值(20万)
         is_large = (self.market_cap >= 2e10) if self.market_cap > 0 else False
         sweep_threshold = SWEEP_MIN_AMOUNT_WAN_LARGE if is_large else SWEEP_MIN_AMOUNT_WAN_SMALL
         sweep_orders = active_buy[active_buy["成交金额_万"] >= sweep_threshold]
+        
+        total_buy_amt = float(active_buy["成交金额_万"].sum())
+        sweep_amt = float(sweep_orders["成交金额_万"].sum())
+        sweep_ratio = float(sweep_amt / total_buy_amt) if total_buy_amt > 0 else 0.0
+
         return AggressionResult(
             aggression_ratio=aggression_ratio,
             sweep_volume=int(sweep_orders[VOL_COL].sum()),
             sweep_count=int(len(sweep_orders)),
-            sweep_amount_wan=round(float(sweep_orders["成交金额_万"].sum()), 2),
+            sweep_amount_wan=round(sweep_amt, 2),
+            sweep_ratio=round(sweep_ratio, 4),
         )
 
-    # ---------- Split detection ----------
+    # ---------- Split detection (注：3秒聚合快照下仅供参考) ----------
     def detect_splits(self) -> int:
         df = self.tick_df.copy()
-        # 把时间字符串中的非数字去掉，只保留 HHMMSS 前六位
         df["time_sec"] = df[TIME_COL].astype(str).str.replace(r"\D", "", regex=True).str[:6]
         splits = df.groupby(["time_sec", SIDE_COL], observed=True).size()
-        # 只统计同秒同方向出现 >=3 笔的情况
         return int((splits >= 3).sum())
 
-    # ---------- Scoring ----------
+    # ---------- 严谨量化评分体系 (摒弃白送分与量纲偏误) ----------
     def compute_score(self) -> AnalyzerReport:
         vbp = self.analyze_vbp()
         sens = self.analyze_sensitivity()
@@ -170,18 +176,41 @@ class StockAdvancedAnalyzer:
 
         score = 0
         parts = {}
+
+        # 1. POC 突破与筹码沉淀结构 (满分 40分)
+        # 1.1 价格突破昨日密集峰 (25分)
         if vbp.is_breakout:
+            score += 25
+            parts["突破POC上沿"] = 25
+        # 1.2 POC筹码集中度 (15分)：密集峰成交量占全天成交量 >= 15% 说明沉淀坚实
+        if vbp.concentration >= 0.15:
+            score += 15
+            parts["POC筹码密集沉淀"] = 15
+        elif vbp.concentration >= 0.10:
+            score += 8
+            parts["POC筹码一般密集"] = 8
+
+        # 2. 真实大单扫货强度 (满分 30分，按大单扫货金额占总买盘比例，拒绝次数虚高)
+        if aggr.sweep_ratio >= 0.20:
             score += 30
-            parts["突破POC"] = 30
-        if aggr.aggression_ratio > 0.55:
-            score += 25
-            parts["主动买入强"] = 25
-        if aggr.sweep_count >= 5:
-            score += 25
-            parts["大单扫货活跃"] = 25
-        if sens > 2.0:
+            parts["大单扫货占比极高(>=20%)"] = 30
+        elif aggr.sweep_ratio >= 0.12:
             score += 20
-            parts["轻装筹码"] = 20
+            parts["大单扫货占比良好(>=12%)"] = 20
+        elif aggr.sweep_ratio >= 0.06:
+            score += 10
+            parts["大单扫货有一定活跃(>=6%)"] = 10
+
+        # 3. 主动买盘侵略性 (满分 30分)
+        if aggr.aggression_ratio >= 0.58:
+            score += 30
+            parts["主动买盘压倒性优势(>=58%)"] = 30
+        elif aggr.aggression_ratio >= 0.52:
+            score += 20
+            parts["主动买盘占优(>=52%)"] = 20
+        elif aggr.aggression_ratio >= 0.48:
+            score += 10
+            parts["主动买盘中性偏强"] = 10
 
         details = {
             "vbp": vbp.__dict__,

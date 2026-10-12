@@ -4,13 +4,15 @@ A股量化微观订单流 & 竞价狙击微服务 (FastAPI / Agent Tool Server)
 可供 OpenClaw、AgentScope、Dify、Coze 或自定义 Python 脚本作为 Tool / Action 远程调用。
 """
 
+import os
 import sys
 import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 
-from fastapi import FastAPI, BackgroundTasks, HTTPException, Query
+from fastapi import FastAPI, BackgroundTasks, HTTPException, Query, Security, Depends
+from fastapi.security import APIKeyHeader, HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import pandas as pd
@@ -23,21 +25,45 @@ if str(project_root) not in sys.path:
 from src.auction_sniper import evaluate_auction_pool
 from src.watch_pool_builder import main as run_screener_core
 from src.stock_analyzer import StockAdvancedAnalyzer
+from src.paper_tracker import evaluate_day_settlement
+
+# 安全密钥配置 (从环境变量或 .env 读取)
+API_SECRET_KEY = os.environ.get("API_SECRET_KEY", "").strip()
 
 app = FastAPI(
     title="A-Share Quant Engine Microservice",
-    description="A股盘后微观订单流选股、POC密集峰识别、09:25集合竞价狙击与历史回测微服务",
-    version="1.0.0"
+    description="A股盘后微观订单流选股、POC密集峰识别、09:25集合竞价狙击与真实成本向前纸面交易跟踪微服务",
+    version="1.1.0"
 )
 
-# 允许跨域（方便 Web 前端、Dify、Coze 插件直接请求）
+# 允许跨域（注：当 allow_origins 为通配符 ["*"] 时，allow_credentials 必须为 False）
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ---------- 安全鉴权依赖 ----------
+api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+bearer_scheme = HTTPBearer(auto_error=False)
+
+def verify_api_auth(
+    api_key: Optional[str] = Security(api_key_header),
+    bearer: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme)
+):
+    if not API_SECRET_KEY:
+        # 开发/局域网模式下未配置密钥，直接放行
+        return True
+    
+    token = api_key or (bearer.credentials if bearer else None)
+    if token != API_SECRET_KEY:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Invalid or missing API Key. Please provide via 'X-API-Key' header or 'Authorization: Bearer <token>'."
+        )
+    return True
 
 # ---------- 状态跟踪 ----------
 _screener_lock = threading.Lock()
@@ -74,25 +100,28 @@ def root():
     return {
         "service": "A-Share Quant Engine Microservice",
         "status": "online",
+        "version": "1.1.0",
+        "auth_enabled": bool(API_SECRET_KEY),
         "current_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "endpoints": {
             "GET /api/snipe": "获取今日 09:25 集合竞价决断排名（得分>=75 为强买点）",
             "GET /api/pool/latest": "获取最新 T-1 候选股票池（POC上沿、主动买入比、大单扫货等）",
             "GET /api/pool/history": "获取已归档的历史股票池日期列表",
-            "POST /api/screen": "触发盘后全市场选股与分笔订单流分析（异步后台执行）",
+            "POST /api/screen": "触发盘后全市场选股与分笔订单流分析（异步后台执行，需鉴权）",
             "GET /api/screen/status": "查询盘后选股任务运行状态",
             "GET /api/stock/{code}": "实时分析单只股票的日内订单流与 POC 筹码密集峰",
+            "GET /api/trade/ledger": "查看历史向前纸面交易结算账本（真实扣除手续费与滑点）",
         },
         "docs_url": "/docs"
     }
 
 @app.get("/api/snipe", summary="09:25 集合竞价狙击决断 (Agent 核心工具)")
-def api_snipe(pool_date: Optional[str] = Query(None, description="指定历史池日期(如 20261011)，默认读取最新池")):
+def api_snipe(pool_date: Optional[str] = Query(None, description="指定历史池日期(如 20261012)，默认读取最新池")):
     """
     智能体（OpenClaw/AgentScope）可直接调用的集合竞价狙击工具：
-    - 秒级抓取池内所有股票腾讯 09:25 开盘快照
+    - 秒级抓取池内所有股票腾讯 09:25 开盘快照 (内置广播等待保护机制)
     - 验证三大决断：开在 POC 上沿、金额抢筹达标、良性高开区间
-    - 评分 >= 75 即为确定性强买点
+    - 评分 >= 75 即为确定性较强的竞价异动买点
     """
     target_pool = None
     if pool_date:
@@ -130,7 +159,6 @@ def get_latest_pool():
         raise HTTPException(status_code=404, detail="最新股票池文件尚未生成，请先触发 /api/screen")
     
     df = pd.read_csv(latest_path)
-    # 将 NaN 转为 None 保证 JSON 规范
     df = df.where(pd.notnull(df), None)
     return {
         "count": len(df),
@@ -177,8 +205,8 @@ def _background_screen_task():
     finally:
         _screener_state["is_running"] = False
 
-@app.post("/api/screen", summary="触发盘后选股任务 (异步后台)")
-def trigger_screening(background_tasks: BackgroundTasks):
+@app.post("/api/screen", summary="触发盘后选股任务 (异步后台，需鉴权)")
+def trigger_screening(background_tasks: BackgroundTasks, _auth: bool = Depends(verify_api_auth)):
     global _screener_state
     if _screener_state["is_running"]:
         return {
@@ -204,28 +232,49 @@ def get_screen_status():
     return _screener_state
 
 @app.get("/api/stock/{code}", summary="实时分析单只股票订单流与筹码密集峰 (POC)")
-def analyze_single_stock(code: str):
+def analyze_single_stock(code: str, market_cap: Optional[float] = Query(None, description="流通市值(元)，用于自适应大单门槛")):
     """
     输入 6 位股票代码（如 300308 或 600519），实时拉取最新分笔明细并计算：
-    - VBP (Volume by Price) 筹码密集区与 POC 上沿
-    - 突破状态 (is_breakout)
-    - 主动买入比 (aggression_ratio)
-    - 机构大单扫货次数与金额 (sweep_count, sweep_amount_wan)
-    - 价格敏感度与同秒多笔拆单检测
+    - VBP 筹码密集区与 POC 上沿
+    - 突破状态 (is_breakout) 与 POC 集中度
+    - 主动买入比 (aggression_ratio) 与真实大单扫货金额及占比 (sweep_ratio)
     """
-    analyzer = StockAdvancedAnalyzer(code)
+    analyzer = StockAdvancedAnalyzer(code, market_cap=market_cap or 0.0)
     if not analyzer.fetch_data():
         raise HTTPException(status_code=400, detail=f"获取股票 {code} 分笔数据失败，请确认代码有效性")
     
+    now = datetime.now()
+    is_trading = (9 <= now.hour < 15) and (now.weekday() < 5)
     report = analyzer.compute_score()
     return {
         "code": code,
+        "market_cap": market_cap,
+        "data_cutoff_time": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "data_scope": "盘中实时切片" if is_trading else "全天收盘切片",
         "score": report.score,
         "details": report.details
+    }
+
+@app.get("/api/trade/ledger", summary="查看向前纸面交易历史结算账本")
+def get_paper_trading_ledger():
+    ledger_path = project_root / "src" / "data" / "trade" / "paper_trading_ledger.csv"
+    if not ledger_path.exists():
+        return {
+            "count": 0,
+            "message": "纸面交易账本尚无记录。盘后调用 python -m src.paper_tracker 可自动结算累积样本。"
+        }
+    df = pd.read_csv(ledger_path)
+    df = df.where(pd.notnull(df), None)
+    return {
+        "count": len(df),
+        "records": df.to_dict(orient="records")
     }
 
 # ---------- 启动脚本入口 ----------
 if __name__ == "__main__":
     import uvicorn
-    # 默认启动在 127.0.0.1:8000
-    uvicorn.run("api_server:app", host="0.0.0.0", port=8000, reload=False)
+    # 默认绑定 127.0.0.1 保证安全性；可通过 API_HOST 环境变量指定 0.0.0.0
+    host = os.environ.get("API_HOST", "127.0.0.1")
+    port = int(os.environ.get("API_PORT", 8000))
+    print(f"[*] 启动量化 API 微服务: http://{host}:{port} (鉴权模式: {'启用' if API_SECRET_KEY else '关闭/开发模式'})")
+    uvicorn.run("api_server:app", host=host, port=port, reload=False)
