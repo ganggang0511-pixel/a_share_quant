@@ -1,0 +1,16 @@
+version: "3.8"
+
+services:
+  ashare-quant:
+    build: .
+    container_name: ashare_quant_engine
+    restart: always
+    ports:
+      - "8000:8000"
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      # 持久化映射数据目录，确保容器重启或更新时股票池历史不丢失
+      - ./src/data/pool:/app/src/data/pool
+      - ./src/watch_pool_latest.csv:/app/src/watch_pool_latest.csv
+      - ./config/config.yaml:/app/config/config.yaml

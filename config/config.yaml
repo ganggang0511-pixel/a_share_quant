@@ -1,0 +1,38 @@
+# ========================================================
+# A股量化微观订单流 & 集合竞价狙击系统配置
+# ========================================================
+
+# 选股风格偏好:
+# "small_cap": 纯中小盘高弹性短线题材池 (30亿~200亿流通市值，爆发力最强)
+# "balanced":  均衡配置 (一半大盘行业龙头 + 一半中小盘题材高弹性)
+# "large_cap": 纯大盘行业白马龙头池 (>=200亿流通市值)
+POOL_STYLE: "small_cap"
+
+# 市值与流动性过滤标准 (单位：亿元)
+MIN_MARKET_CAP_YI: 30.0            # 最小流通市值 (亿元，剔除流动性枯竭的微盘垃圾股)
+MAX_MARKET_CAP_YI: 200.0           # 最大流通市值 (亿元，用于 small_cap 过滤千亿大盘股)
+MIN_AMOUNT_YI: 2.0                 # 最小日成交额 (亿元，保证进出流动性，防被关门)
+
+# 换手率区间过滤 (单位：%)
+MIN_TURNOVER_PCT: 3.5              # 中小盘最小日换手率 % (保证股性活跃)
+MAX_TURNOVER_PCT: 20.0             # 最大日换手率 % (防止天量力竭断头铡)
+
+# 微观订单流：大单扫货判定阈值 (单位：万元)
+SWEEP_MIN_AMOUNT_WAN_SMALL: 20.0   # 中小盘 (<200亿) 大单扫货判定线 (万元)
+SWEEP_MIN_AMOUNT_WAN_LARGE: 50.0   # 大盘股 (>=200亿) 大单扫货判定线 (万元)
+
+# 运行性能调优
+TOP_N: 300                         # 粗筛观察池上限
+MAX_TICK_CANDIDATES: 40            # 深度分笔订单流分析标的上限 (优选前40只，将耗时由50分钟骤降至8分钟)
+MAX_WORKERS: 8                     # 并发分析线程数
+MOMENTUM_DAYS: 20                  # 动量考察天数
+DAY_RISE_BRAKE_RATIO: 0.8          # 当日涨幅过热刹车线 (防追高追涨停板附近)
+POC_DISTANCE_MAX: 0.05             # 收盘偏离POC上沿最大安全距离
+
+# 09:25 集合竞价决断阈值
+AUCTION_AMOUNT_THRESHOLD_SMALL: 800.0   # 中小盘竞价成交额达标线 (万元)
+AUCTION_AMOUNT_THRESHOLD_LARGE: 2000.0  # 大盘股竞价成交额达标线 (万元)
+AUCTION_PRICE_MIN_PCT: 0.5              # 竞价良性高开下沿 %
+AUCTION_PRICE_MAX_PCT: 3.8              # 竞价良性高开上沿 %
+
+LOG_LEVEL: INFO

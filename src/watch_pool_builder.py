@@ -1,0 +1,290 @@
+import os
+import sys
+import time
+from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import pandas as pd
+import requests
+import logging
+from pathlib import Path
+from tenacity import retry, stop_after_attempt, wait_exponential
+
+from . import cfg, logger
+from .stock_analyzer import StockAdvancedAnalyzer, AnalyzerReport
+
+# ---------- Configurable parameters (fallback to defaults) ----------
+POOL_STYLE = cfg.get("POOL_STYLE", "small_cap")
+MIN_MARKET_CAP_YI = cfg.get("MIN_MARKET_CAP_YI", 30.0)
+MAX_MARKET_CAP_YI = cfg.get("MAX_MARKET_CAP_YI", 200.0)
+MIN_AMOUNT_YI = cfg.get("MIN_AMOUNT_YI", 2.0)
+MIN_TURNOVER_PCT = cfg.get("MIN_TURNOVER_PCT", 3.5)
+MAX_TURNOVER_PCT = cfg.get("MAX_TURNOVER_PCT", 20.0)
+MAX_TICK_CANDIDATES = cfg.get("MAX_TICK_CANDIDATES", 40)
+TOP_N = cfg.get("TOP_N", 300)
+MAX_WORKERS = cfg.get("MAX_WORKERS", 8)
+MOMENTUM_DAYS = cfg.get("MOMENTUM_DAYS", 20)
+DAY_RISE_BRAKE_RATIO = cfg.get("DAY_RISE_BRAKE_RATIO", 0.8)
+POC_DISTANCE_MAX = cfg.get("POC_DISTANCE_MAX", 0.05)
+
+# ---------- Helper functions ----------
+def _fetch_spot(target_count: int = 500) -> pd.DataFrame:
+    """Fetch current market snapshot prioritizing high-turnover stocks.
+    Uses fast ranked API first (avoids OpenSSL issues and 70-page slow crawl),
+    falling back to AkShare EM / Sina.
+    """
+    try:
+        url = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData"
+        pages = max(3, (target_count + 99) // 100)
+        all_data = []
+        with requests.Session() as s:
+            for p in range(1, pages + 1):
+                params = {
+                    "page": str(p),
+                    "num": "100",
+                    "sort": "amount",
+                    "asc": "0",
+                    "node": "hs_a",
+                    "symbol": "",
+                    "_s_r_a": "page"
+                }
+                r = s.get(url, params=params, timeout=5)
+                raw = r.json()
+                if not raw:
+                    break
+                all_data.extend(raw)
+        if all_data:
+            df = pd.DataFrame(all_data)
+            df = df.rename(columns={
+                "symbol": "代码",
+                "name": "名称",
+                "trade": "最新价",
+                "settlement": "昨收",
+                "high": "最高",
+                "low": "最低",
+                "amount": "成交额",
+                "nmc": "流通市值_万"
+            })
+            df["流通市值"] = pd.to_numeric(df["流通市值_万"], errors="coerce") * 10000
+            return df
+    except Exception as e:
+        logger.warning("Fast ranked spot fetch failed (%s), falling back to AkShare...", e)
+
+    try:
+        return __import__("akshare").stock_zh_a_spot_em()
+    except Exception:
+        return __import__("akshare").stock_zh_a_spot()
+
+def limit_prices(pre_close, code, name):
+    try:
+        pre_close = float(pre_close)
+        if pre_close <= 0:
+            return float("inf"), float("-inf")
+    except Exception:
+        return float("inf"), float("-inf")
+    if "ST" in str(name):
+        up, down = 1.05, 0.95
+    elif str(code).startswith(("688", "30")):
+        up, down = 1.20, 0.80
+    else:
+        up, down = 1.10, 0.90
+    return round(pre_close * up, 2), round(pre_close * down, 2)
+
+def to_tx_symbol(code):
+    return ("sh" if str(code).startswith("6") else "sz") + str(code)
+
+@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=5))
+def _daily_stats(symbol: str):
+    """Return (20‑day momentum, latest turnover %) for a given symbol.
+    Returns (None, None) on failure.
+    """
+    import akshare as ak
+    try:
+        df = ak.stock_zh_a_daily(symbol=symbol, adjust="qfq")
+        if df is None or len(df) < MOMENTUM_DAYS + 1:
+            return None, None
+        closes = df["close"].values
+        mom = float(closes[-1] / closes[-MOMENTUM_DAYS - 1] - 1)
+        turnover = float(df["turnover"].values[-1]) * 100
+        return mom, turnover
+    except Exception as e:
+        logger.debug("Daily stats fetch failed for %s: %s", symbol, e)
+        return None, None
+
+def get_universe(top_n: int = TOP_N) -> pd.DataFrame:
+    # 抓取前排活跃标的 (扩大到 800 只以覆盖大量中小市值活跃题材股)
+    spot = _fetch_spot(target_count=max(800, top_n + 300))
+    spot["代码"] = spot["代码"].astype(str).str.replace(r"^(sh|sz|bj)", "", regex=True)
+    df = spot[~spot["名称"].str.contains("ST", na=False)].copy()
+    df = df[df["代码"].str.startswith(("6", "0", "3"))]
+
+    # numeric conversion
+    for col in ["昨收", "最高", "最低", "最新价", "成交额", "流通市值"]:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+        else:
+            df[col] = 0.0
+    df["成交额"] = df["成交额"].fillna(0.0)
+    df["流通市值"] = df["流通市值"].fillna(0.0)
+
+    # limit price range & filter touched limit
+    prices = [limit_prices(p, c, n) for p, c, n in zip(df["昨收"], df["代码"], df["名称"])]
+    df["涨停价"] = [p[0] for p in prices]
+    df["跌停价"] = [p[1] for p in prices]
+    touched = (df["最高"] >= df["涨停价"] - 0.01) | (df["最低"] <= df["跌停价"] + 0.01)
+    df = df[~touched]
+
+    # brake on excessive rise
+    df["当日涨幅"] = df["最新价"] / df["昨收"] - 1
+    brake_line = (df["涨停价"] / df["昨收"] - 1) * DAY_RISE_BRAKE_RATIO
+    df = df[(df["当日涨幅"] <= brake_line) & df["当日涨幅"].notna()]
+
+    # 市值与成交额换算为亿元
+    df["流通市值_亿"] = df["流通市值"] / 1e8
+    df["成交额_亿"] = df["成交额"] / 1e8
+
+    # 流动性底线过滤 (保证进出安全，防被关门打狗)
+    df = df[df["成交额_亿"] >= MIN_AMOUNT_YI]
+
+    # 根据选股风格 (POOL_STYLE) 执行市值分层过滤
+    if POOL_STYLE == "small_cap":
+        logger.info("当前选股风格: [中小盘高弹性题材] (流通市值 %.0f亿 ~ %.0f亿)", MIN_MARKET_CAP_YI, MAX_MARKET_CAP_YI)
+        df = df[(df["流通市值_亿"] >= MIN_MARKET_CAP_YI) & (df["流通市值_亿"] <= MAX_MARKET_CAP_YI)]
+        df = df.sort_values("成交额", ascending=False).head(top_n)
+    elif POOL_STYLE == "large_cap":
+        logger.info("当前选股风格: [大盘行业龙头] (流通市值 >= 200亿)")
+        df = df[df["流通市值_亿"] >= 200.0]
+        df = df.sort_values("成交额", ascending=False).head(top_n)
+    elif POOL_STYLE == "balanced":
+        logger.info("当前选股风格: [大盘+中小盘均衡配置]")
+        half = max(10, top_n // 2)
+        small = df[(df["流通市值_亿"] >= MIN_MARKET_CAP_YI) & (df["流通市值_亿"] <= MAX_MARKET_CAP_YI)].sort_values("成交额", ascending=False).head(half)
+        large = df[df["流通市值_亿"] >= 200.0].sort_values("成交额", ascending=False).head(half)
+        df = pd.concat([small, large], ignore_index=True)
+    else:
+        df = df.sort_values("成交额", ascending=False).head(top_n)
+
+    return df[["代码", "名称", "最新价", "当日涨幅", "流通市值"]].reset_index(drop=True)
+
+def apply_daily_filters(universe: pd.DataFrame) -> pd.DataFrame:
+    codes = universe["代码"].tolist()
+    semaphore = None
+    if MAX_WORKERS > 0:
+        semaphore = __import__("threading").Semaphore(MAX_WORKERS)
+
+    def _safe_stats(code):
+        if semaphore:
+            with semaphore:
+                return _daily_stats(to_tx_symbol(code))
+        else:
+            return _daily_stats(to_tx_symbol(code))
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        stats = list(pool.map(_safe_stats, codes))
+
+    uni = universe.copy()
+    uni["20日涨幅"] = [s[0] for s in stats]
+    uni["换手率"] = [round(s[1], 2) if s[1] is not None else None for s in stats]
+    valid = uni.dropna(subset=["20日涨幅", "换手率"])
+
+    def check_turnover(row):
+        mv_yi = row["流通市值"] / 1e8
+        to = row["换手率"]
+        if mv_yi >= 200:
+            return 1.2 <= to <= 10.0
+        else:
+            return MIN_TURNOVER_PCT <= to <= MAX_TURNOVER_PCT
+
+    liquid = valid[valid.apply(check_turnover, axis=1)]
+    if len(liquid) < 15:
+        liquid = valid
+
+    cutoff = liquid["20日涨幅"].median()
+    selected = liquid[liquid["20日涨幅"] >= cutoff].copy()
+
+    # 提速优化：按 20日动量 与 换手活跃度综合优选前排最多 MAX_TICK_CANDIDATES (40) 只
+    # 将深度分笔计算耗时由 50 分钟缩短至 8 分钟
+    selected = selected.sort_values(by=["20日涨幅", "换手率"], ascending=[False, False]).head(MAX_TICK_CANDIDATES)
+    return selected.reset_index(drop=True)
+
+def screen_one(row: pd.Series) -> dict:
+    code = str(row["代码"]).zfill(6)
+    name = row["名称"]
+    mv_yi = round(row["流通市值"] / 1e8, 1)
+    base = {
+        "代码": code,
+        "名称": name,
+        "流通市值": row["流通市值"],
+        "流通市值(亿)": mv_yi,
+        "收盘价": row["最新价"],
+        "当日涨幅": round(row["当日涨幅"], 4),
+        "20日涨幅": round(row["20日涨幅"], 4),
+        "换手率": row["换手率"],
+    }
+    # 传入流通市值，启用市值自适应大单扫货线 (小盘股20万，大盘股50万)
+    analyzer = StockAdvancedAnalyzer(code, market_cap=row["流通市值"])
+    if not analyzer.fetch_data():
+        base.update({"状态": "获取分笔失败", "评分": -1})
+        return base
+    report: AnalyzerReport = analyzer.compute_score()
+    vbp = report.details["vbp"]
+    aggr = report.details["aggression"]
+    poc_high = vbp.get("poc_high")
+    # POC brake condition
+    if poc_high and row["最新价"] > poc_high * (1 + POC_DISTANCE_MAX):
+        base.update({"状态": "偏离POC过高", "评分": -1, "POC上沿": poc_high})
+        return base
+
+    base.update({
+        "状态": "ok",
+        "评分": report.score,
+        "POC密集区": vbp["poc_range"],
+        "POC上沿": poc_high,
+        "突破": "是" if vbp["is_breakout"] else "否",
+        "主动买入比": round(aggr["aggression_ratio"], 4),
+        "扫货次数": aggr["sweep_count"],
+        "扫货金额(万)": aggr["sweep_amount_wan"],
+        "得分项": "+".join(report.details["parts"].keys()) or "-",
+    })
+    return base
+
+def main():
+    logger.info("1. 抓取全市场行情并执行风格市值初筛 (%s)…", POOL_STYLE)
+    universe = get_universe()
+    logger.info("2. 执行市值自适应换手与动量筛选…")
+    candidates = apply_daily_filters(universe)
+    logger.info("3. 逐只分析日内分笔订单流（候选 %d 只）…", len(candidates))
+
+    results = []
+    completed = 0
+    total = len(candidates)
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        futures = {pool.submit(screen_one, row): row["名称"] for _, row in candidates.iterrows()}
+        for f in as_completed(futures):
+            res = f.result()
+            results.append(res)
+            completed += 1
+            if completed % 5 == 0 or completed == total:
+                logger.info("   [分析进度 %d/%d] 已处理: %s (评分: %s, 状态: %s)", completed, total, res.get("名称"), res.get("评分"), res.get("状态"))
+
+    df = pd.DataFrame(results)
+    ok = df[df["状态"] == "ok"].sort_values("评分", ascending=False).reset_index(drop=True)
+    top25 = ok.head(25)
+
+    # Persist pool for next-day auction step
+    script_dir = Path(__file__).resolve().parent
+    out_path = script_dir / cfg.get("OUTPUT_WATCH_POOL", "watch_pool_latest.csv")
+    top25.to_csv(out_path, index=False, encoding="utf-8-sig")
+
+    # Persist pool by date for historical backtesting
+    today_str = datetime.now().strftime("%Y%m%d")
+    archive_dir = script_dir / "data" / "pool"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    archive_path = archive_dir / f"watch_pool_{today_str}.csv"
+    top25.to_csv(archive_path, index=False, encoding="utf-8-sig")
+
+    logger.info("=== T-1 选股完成，已保存最新至 %s，历史归档至 %s ===", out_path, archive_path)
+    cols = ["评分", "代码", "名称", "流通市值(亿)", "收盘价", "POC上沿", "突破", "主动买入比", "扫货金额(万)", "得分项"]
+    logger.info("\n%s", top25[cols].head(15).to_string(index=False))
+
+if __name__ == "__main__":
+    main()

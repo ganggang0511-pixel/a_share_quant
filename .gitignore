@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Logs & Runtime
+*.log
+screener_cron.log
+sniper_cron.log
+api_server.log
+
+# Credentials & SSH Keys (严禁提交私钥)
+*.key
+*.pem
+.env
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
