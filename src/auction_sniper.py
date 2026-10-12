@@ -124,6 +124,14 @@ def main():
     result_df = evaluate_auction_pool()
     if not result_df.empty:
         logger.info("\n===== 09:25 集合竞价决断排名（得分 >= 75 为强信号）=====\n%s", result_df.to_string(index=False))
+        trade_dir = DATA_DIR / "trade"
+        trade_dir.mkdir(parents=True, exist_ok=True)
+        today_str = datetime.now().strftime("%Y%m%d")
+        csv_history = trade_dir / f"sniper_result_{today_str}.csv"
+        csv_latest = trade_dir / "sniper_result_latest.csv"
+        result_df.to_csv(csv_history, index=False, encoding="utf-8-sig")
+        result_df.to_csv(csv_latest, index=False, encoding="utf-8-sig")
+        logger.info(f"09:25 决断结果已保存至 {csv_history} 及 {csv_latest}")
 
 if __name__ == "__main__":
     main()
