@@ -74,22 +74,6 @@ def _get_next_trading_day(date_str: str) -> str:
     from utils.trading_calendar import get_next_trading_day
     return get_next_trading_day(date_str)
 
-def _calc_vwap(symbol: str, trade_date: str) -> float:
-    """计算 09:30‑09:35 区间的 VWAP（成交额 / 成交量），若获取失败返回 0.0"""
-    try:
-        df = ak.stock_zh_a_minute(symbol=symbol, start_date=trade_date, end_date=trade_date)
-        if df.empty:
-            return 0.0
-        mask = (df["minute"] >= "09:30") & (df["minute"] <= "09:35")
-        sub = df.loc[mask]
-        if sub.empty:
-            return 0.0
-        vwap = (sub["close"] * sub["volume"]).sum() / sub["volume"].sum()
-        return float(vwap)
-    except Exception as e:
-        logger.warning("VWAP calculation failed for %s on %s: %s", symbol, trade_date, e)
-        return 0.0
-
 def _get_open_price_next_day(symbol: str, trade_date: str) -> float:
     """获取 T+1 开盘价（若当天涨停则顺延至下一个可买日）"""
     try:

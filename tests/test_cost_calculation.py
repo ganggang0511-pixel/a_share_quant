@@ -1,48 +1,100 @@
-"""Tests for trading cost calculation logic in paper_tracker.
+"""Tests for trading cost calculation in paper_tracker.
 
-Validates that TOTAL_COST_RATE is correctly derived from COMMISSION_BPS,
-STAMP_TAX_BPS and SLIPPAGE_BPS, and that the formula is sane (positive, < 1%).
+All three tests import real symbols from src.paper_tracker so they exercise
+the production code, not a locally-defined copy of the formula.
 """
-import os
-import importlib
 import unittest
+from unittest.mock import patch, MagicMock
+import pandas as pd
 
 
 class TestCostCalculationBoundary(unittest.TestCase):
     def test_cost_rate_boundary_and_ceiling(self):
-        """测试综合交易成本费率边界与上限防护 (必须在 0 到 1% 合理区间内)"""
+        """综合交易成本费率必须在 (0, 1%) 合理区间内"""
         from src.paper_tracker import TOTAL_COST_RATE
-        self.assertGreater(
-            TOTAL_COST_RATE, 0.0,
-            msg="交易成本率不能为非正数"
-        )
-        self.assertLess(
-            TOTAL_COST_RATE, 0.01,
-            msg="交易成本率异常偏高 (>1%)，存在量纲配置风险"
-        )
+        self.assertGreater(TOTAL_COST_RATE, 0.0, msg="交易成本率不能为非正数")
+        self.assertLess(TOTAL_COST_RATE, 0.01, msg="交易成本率异常偏高 (>1%)，存在量纲配置风险")
 
     def test_zero_execution_returns_zero_cost(self):
-        """测试零成交场景 (如一字涨停无法买入或一字跌停无法卖出):
-        当 executable 为 False 时，扣费净收益必须严格为 0.0，绝不能产生扣费损耗。
+        """一字涨停/跌停无法成交时，evaluate_day_settlement 的扣费净收益率必须为 0.0。
+
+        通过 mock 所有外部 I/O，驱动 evaluate_day_settlement 走到
+        'is_limit_up=True -> executable=False -> net_return=0.0' 这条分支。
         """
-        from src.paper_tracker import TOTAL_COST_RATE
-        # 模拟一字跌停或涨停无法成交的结算逻辑
-        executable = False
-        raw_return = 0.05  # 哪怕账面浮盈，无法成交时净收益也必须为 0
-        net_return = raw_return - TOTAL_COST_RATE if executable else 0.0
-        self.assertEqual(net_return, 0.0, msg="未成交标的不应扣除交易成本或计算净收益")
+        from src.paper_tracker import evaluate_day_settlement, TOTAL_COST_RATE
+
+        # 构造 sniper 文件内容
+        sniper_df = pd.DataFrame([{"代码": "600000", "名称": "工商银行", "竞价得分": 80}])
+
+        # T 日日线 (bar_t): 开盘 10.0，用于 buy_vwap fallback
+        bar_t = {"open": 10.0, "close": 10.5, "high": 10.8, "low": 9.9, "pre_close": 9.8}
+        # T+1 日日线 (bar_t1): pre_close=10.5，涨停价=11.55，open=high=low=11.55 → 一字涨停
+        pre_t1_close = round(bar_t["close"] * 1.10, 2)  # ≈ 11.55
+        bar_t1 = {"open": pre_t1_close, "close": pre_t1_close,
+                  "high": pre_t1_close, "low": pre_t1_close,
+                  "pre_close": bar_t["close"]}
+
+        with patch("src.paper_tracker._get_prev_trading_day", return_value="20261011"), \
+             patch("src.paper_tracker._get_next_trading_day", return_value="20261013"), \
+             patch("src.paper_tracker.TRADE_DIR") as mock_trade_dir, \
+             patch("src.paper_tracker.LEDGER_PATH") as mock_ledger, \
+             patch("src.paper_tracker.pd.read_csv", return_value=sniper_df), \
+             patch("src.paper_tracker._calc_vwap_minute", return_value=0.0), \
+             patch("src.paper_tracker._get_daily_bar", side_effect=[bar_t, bar_t1]):
+
+            # 让 sniper_file.exists() 返回 True
+            mock_file = MagicMock()
+            mock_file.exists.return_value = True
+            mock_trade_dir.__truediv__ = lambda self, other: mock_file
+            mock_ledger.exists.return_value = False
+
+            result = evaluate_day_settlement(trade_date="20261012")
+
+        self.assertFalse(result.empty, "结算结果不应为空")
+        row = result.iloc[0]
+        self.assertEqual(row["可成交状态"], "T+1一字涨停无法卖出",
+                         msg="一字涨停标的应被标记为无法卖出")
+        self.assertEqual(row["扣费净收益率%"], 0.0,
+                         msg="无法成交时净收益率必须为 0.0，不应扣除任何费用")
 
     def test_flat_trade_net_return(self):
-        """测试平盘卖出 (毛收益率 0%) 正常成交场景:
-        净收益率必须严格为负的 TOTAL_COST_RATE。
-        """
-        from src.paper_tracker import TOTAL_COST_RATE
-        executable = True
-        raw_return = 0.0
-        net_return = raw_return - TOTAL_COST_RATE if executable else 0.0
-        self.assertAlmostEqual(net_return, -TOTAL_COST_RATE, places=8)
-        self.assertLess(net_return, 0.0, msg="平盘成交扣除双边佣金滑点后净收益必须为负")
+        """平盘卖出（毛收益率 0%）正常成交时，扣费净收益率必须等于 -TOTAL_COST_RATE*100。
 
+        同样通过 mock 驱动 evaluate_day_settlement，令 buy_vwap == close_t1。
+        """
+        from src.paper_tracker import evaluate_day_settlement, TOTAL_COST_RATE
+
+        sniper_df = pd.DataFrame([{"代码": "600000", "名称": "工商银行", "竞价得分": 80}])
+        price = 10.0  # buy_vwap = close_t1 = 10.0 → 毛收益 = 0
+        bar_t = {"open": price, "close": price, "high": price + 0.5,
+                 "low": price - 0.3, "pre_close": 9.5}
+        # T+1 可正常买卖：high != low，open 不触及涨跌停
+        bar_t1 = {"open": price + 0.1, "close": price,
+                  "high": price + 0.5, "low": price - 0.3,
+                  "pre_close": price}
+
+        with patch("src.paper_tracker._get_prev_trading_day", return_value="20261011"), \
+             patch("src.paper_tracker._get_next_trading_day", return_value="20261013"), \
+             patch("src.paper_tracker.TRADE_DIR") as mock_trade_dir, \
+             patch("src.paper_tracker.LEDGER_PATH") as mock_ledger, \
+             patch("src.paper_tracker.pd.read_csv", return_value=sniper_df), \
+             patch("src.paper_tracker._calc_vwap_minute", return_value=price), \
+             patch("src.paper_tracker._get_daily_bar", side_effect=[bar_t, bar_t1]):
+
+            mock_file = MagicMock()
+            mock_file.exists.return_value = True
+            mock_trade_dir.__truediv__ = lambda self, other: mock_file
+            mock_ledger.exists.return_value = False
+
+            result = evaluate_day_settlement(trade_date="20261012")
+
+        self.assertFalse(result.empty)
+        row = result.iloc[0]
+        self.assertEqual(row["可成交状态"], "可成交")
+        expected_net_pct = round(-TOTAL_COST_RATE * 100, 2)
+        self.assertAlmostEqual(row["扣费净收益率%"], expected_net_pct, places=2,
+                               msg="平盘成交扣除双边佣金滑点后净收益率必须等于 -TOTAL_COST_RATE*100")
+        self.assertLess(row["扣费净收益率%"], 0.0, msg="平盘成交净收益率必须为负")
 
 
 if __name__ == "__main__":
