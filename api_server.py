@@ -52,6 +52,9 @@ from fastapi.responses import JSONResponse
 
 RATE_LIMIT = int(os.environ.get("API_RATE_LIMIT_PER_MIN", 100))
 _WINDOW_SECONDS = 60
+_MAX_IP_AGE_SECONDS = 3600  # 只保留最近 1 小时内的 IP 记录，防止字典无限增长
+_CLEANUP_INTERVAL_SECONDS = 300  # 每 5 分钟执行一次清理
+_last_cleanup_time = time.time()
 _ip_request_log: Dict[str, List[float]] = {}
 _ip_log_lock = threading.Lock()
 
@@ -64,12 +67,14 @@ async def rate_limit_middleware(request: Request, call_next):
     client_ip = request.client.host if request.client else "unknown"
     now = time.time()
 
+    global _last_cleanup_time
     with _ip_log_lock:
-        # 定期清理超时 IP 记录，防止内存持续增长
-        if len(_ip_request_log) > 1000:
+        # 定时清理超过 1 小时未活跃的 IP 记录，防止内存持续膨胀
+        if now - _last_cleanup_time > _CLEANUP_INTERVAL_SECONDS:
+            _last_cleanup_time = now
             stale_ips = [
                 ip for ip, times in _ip_request_log.items()
-                if not times or (now - times[-1] > _WINDOW_SECONDS)
+                if not times or (now - times[-1] > _MAX_IP_AGE_SECONDS)
             ]
             for ip in stale_ips:
                 del _ip_request_log[ip]
@@ -77,6 +82,7 @@ async def rate_limit_middleware(request: Request, call_next):
         timestamps = _ip_request_log.get(client_ip, [])
         timestamps = [t for t in timestamps if now - t < _WINDOW_SECONDS]
         if len(timestamps) >= RATE_LIMIT:
+            # 严禁在 middleware 中 raise HTTPException (会被 Starlette 转为 500)，直接返回 429 JSONResponse
             return JSONResponse(
                 status_code=429,
                 content={"detail": "Too Many Requests: Rate limit exceeded. Try again later."}
@@ -85,6 +91,7 @@ async def rate_limit_middleware(request: Request, call_next):
         _ip_request_log[client_ip] = timestamps
 
     return await call_next(request)
+
 
 # ---------- 安全鉴权依赖 ----------
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)

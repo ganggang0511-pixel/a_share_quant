@@ -4,13 +4,26 @@ echo ========================================================
 echo [A股量化系统] 正在同步代码至云端服务器
 echo ========================================================
 
-if "%ORACLE_HOST%"=="" set ORACLE_HOST=141.147.169.115
-if "%ORACLE_PORT%"=="" set ORACLE_PORT=8687
-if "%ORACLE_USER%"=="" set ORACLE_USER=root
-if "%ORACLE_KEY_PATH%"=="" set ORACLE_KEY_PATH=%USERPROFILE%\.ssh\ssh-key-2026-08-12.key
+if "%ORACLE_HOST%"=="" (
+    echo [错误] 缺少环境变量 ORACLE_HOST，请先配置云服务器 IP。
+    exit /b 1
+)
+if "%ORACLE_PORT%"=="" (
+    echo [错误] 缺少环境变量 ORACLE_PORT，请先配置 SSH 端口。
+    exit /b 1
+)
+if "%ORACLE_USER%"=="" (
+    echo [错误] 缺少环境变量 ORACLE_USER，请先配置登录用户名。
+    exit /b 1
+)
+if "%ORACLE_KEY_PATH%"=="" (
+    echo [错误] 缺少环境变量 ORACLE_KEY_PATH，请先配置 SSH 私钥路径。
+    exit /b 1
+)
 
 if not exist "%ORACLE_KEY_PATH%" (
-    echo [提示] 未找到指定私钥 %ORACLE_KEY_PATH%，请在 .env 或脚本中确认您的私钥路径。
+    echo [错误] 未找到指定私钥文件: %ORACLE_KEY_PATH%
+    exit /b 1
 )
 
 scp -P %ORACLE_PORT% -o StrictHostKeyChecking=accept-new -i "%ORACLE_KEY_PATH%" -r "%~dp0." %ORACLE_USER%@%ORACLE_HOST%:~/a_share_quant

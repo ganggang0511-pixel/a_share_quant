@@ -25,14 +25,12 @@ print("=====================================================")
 csv_path = project_root / "src" / "watch_pool_latest.csv"
 
 # 从环境变量或 .env 读取
-oracle_host = os.environ.get("ORACLE_HOST", "141.147.169.115")
-oracle_port = os.environ.get("ORACLE_PORT", "8687")
-oracle_user = os.environ.get("ORACLE_USER", "root")
-oracle_key_env = os.environ.get("ORACLE_KEY_PATH", "")
-if oracle_key_env:
-    key_path = Path(os.path.expanduser(oracle_key_env))
-else:
-    key_path = Path.home() / ".ssh" / "ssh-key-2026-08-12.key"
+oracle_host = os.environ.get("ORACLE_HOST", "").strip()
+oracle_port = os.environ.get("ORACLE_PORT", "22").strip()
+oracle_user = os.environ.get("ORACLE_USER", "ubuntu").strip()
+oracle_key_env = os.environ.get("ORACLE_KEY_PATH", "").strip()
+key_path = Path(os.path.expanduser(oracle_key_env)) if oracle_key_env else Path("")
+
 
 if csv_path.exists() and key_path.exists() and oracle_host:
     cmd = [
