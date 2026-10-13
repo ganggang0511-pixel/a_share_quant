@@ -222,12 +222,44 @@ def apply_daily_filters(universe: pd.DataFrame) -> pd.DataFrame:
     selected = healthy_mom.sort_values(by="filter_rank", ascending=False).head(MAX_TICK_CANDIDATES)
     return selected.reset_index(drop=True)
 
+def _calc_hist_sweep_threshold(code: str) -> tuple:
+    """计算该股过去 5 个交易日的历史均额和大单门槛。
+
+    Returns
+    -------
+    (hist_threshold_wan, avg_amount_wan_5d) : (float, float)
+        hist_threshold_wan : 历史 95分位门槛（万元），用于 sweep_ratio
+        avg_amount_wan_5d  : 5日均成交额（万元），用于竞价额比较
+    若获取失败两者均返回 0.0（下游会退回固定门槛）。
+    """
+    try:
+        from datetime import datetime as _dt, timedelta as _td
+        import akshare as _ak
+        end_str   = (_dt.now() - _td(days=1)).strftime("%Y%m%d")
+        start_str = (_dt.now() - _td(days=10)).strftime("%Y%m%d")
+        df = _ak.stock_zh_a_hist(
+            symbol=code, period="daily",
+            start_date=start_str, end_date=end_str, adjust=""
+        )
+        if df.empty:
+            return 0.0, 0.0
+        recent = df.tail(5)
+        avg_wan = float(recent["成交额"].astype(float).mean()) / 10000.0
+        # 历史门槛 = 日均成交额 * 0.003（单笔成交约占日成交的 0.3‰）
+        threshold = round(max(avg_wan * 0.003, 5.0), 2)
+        return threshold, round(avg_wan, 1)
+    except Exception as e:
+        logger.warning("计算历史门槛失败 %s: %s", code, e)
+        return 0.0, 0.0
+
+
+
 def screen_one(row: pd.Series) -> dict:
     code = str(row["代码"]).zfill(6)
     name = row["名称"]
     mv_yi = round(row["流通市值"] / 1e8, 1)
     base = {
-        "schema_version": "1.1",
+        "schema_version": "1.2",
         "代码": code,
         "名称": name,
         "流通市值": row["流通市值"],
@@ -237,13 +269,20 @@ def screen_one(row: pd.Series) -> dict:
         "20日涨幅": round(row["20日涨幅"], 4),
         "换手率": row["换手率"],
     }
+
+    # ---- 预算历史门槛（单次 API 调用同时得到门槛和5日均额） ----
+    hist_threshold_wan, avg_amount_wan_5d = _calc_hist_sweep_threshold(code)
+    base["历史扫货门槛(万)"] = hist_threshold_wan
+    base["5日均额(万)"]      = avg_amount_wan_5d
+
+
     # 传入流通市值，启用市值自适应大单扫货线 (小盘股20万，大盘股50万)
     analyzer = StockAdvancedAnalyzer(code, market_cap=row["流通市值"])
     if not analyzer.fetch_data():
         base.update({"状态": "获取分笔失败", "评分": -1})
         return base
-    report: AnalyzerReport = analyzer.compute_score()
-    vbp = report.details["vbp"]
+    report: AnalyzerReport = analyzer.compute_score(hist_threshold_wan=hist_threshold_wan)
+    vbp  = report.details["vbp"]
     aggr = report.details["aggression"]
     poc_high = vbp.get("poc_high")
     # POC brake condition
@@ -264,6 +303,7 @@ def screen_one(row: pd.Series) -> dict:
         "得分项": "+".join(report.details["parts"].keys()) or "-",
     })
     return base
+
 
 def main():
     # 交易日校验

@@ -130,25 +130,22 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
         if market_cap <= 0 and "流通市值(亿)" in row:
             market_cap = float(row.get("流通市值(亿)", 0) or 0) * 1e8
 
-        # 计算近5个交易日的平均成交额（单位：万元）
-        def _avg_recent_amount(code_str: str) -> float:
+        # ---- 优先读取 T-1 选股时预算的历史均额与扫货门槛 ----
+        # 字段"5日均额(万)"和"历史扫货门槛(万)"由 watch_pool_builder.screen_one 写入池子文件
+        # 若旧版池子文件没有该字段，退回实时计算（25只股票 × 1次请求）
+        avg_amount_wan = float(row.get("5日均额(万)", 0) or 0)
+        if avg_amount_wan <= 0:
+            # fallback：实时取历史均额
             try:
-                today_dt = datetime.now()
-                end_str = (today_dt - timedelta(days=1)).strftime("%Y%m%d")
-                start_str = (today_dt - timedelta(days=10)).strftime("%Y%m%d")
-                df = ak.stock_zh_a_hist(symbol=code_str, period="daily", start_date=start_str, end_date=end_str, adjust="")
-                if df.empty:
-                    return 0.0
-                # 取最近5个交易日
-                recent = df.tail(5)
-                # 成交额通常为元，转换为万元
-                amount_wan = recent["成交额"].astype(float).mean() / 10000.0
-                return amount_wan
+                end_str   = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
+                start_str = (datetime.now() - timedelta(days=10)).strftime("%Y%m%d")
+                df_hist = ak.stock_zh_a_hist(symbol=code, period="daily",
+                                             start_date=start_str, end_date=end_str, adjust="")
+                if not df_hist.empty:
+                    avg_amount_wan = df_hist.tail(5)["成交额"].astype(float).mean() / 10000.0
             except Exception as e:
-                logger.warning(f"获取历史成交额失败 {code_str}: {e}")
-                return 0.0
+                logger.warning("实时获取历史均额失败 %s: %s", code, e)
 
-        avg_amount_wan = _avg_recent_amount(code)
         amt_ratio = amt / avg_amount_wan if avg_amount_wan > 0 else 0.0
         # 是否在合法抓取窗口内（仅在首次抓取时记录一次）
         amt_ok = _valid_window and (amt_ratio >= AUCTION_AMOUNT_RATIO_THRESHOLD)
@@ -158,6 +155,7 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
                 signals.append(f"竞价抢筹达标 (ratio={amt_ratio:.2%})")
         else:
             signals.append("抓取时间无效")
+
 
         # (duplicate signal handling removed)
 

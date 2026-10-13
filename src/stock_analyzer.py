@@ -135,28 +135,51 @@ class StockAdvancedAnalyzer:
         return float((total_pct_move / total_volume) * 1_000_000)
 
     # ---------- Aggression ----------
-    def analyze_aggression(self) -> AggressionResult:
+    def analyze_aggression(self, hist_threshold_wan: float = 0.0) -> AggressionResult:
+        """计算主动买盘侵略性与大单扫货指标。
+
+        Parameters
+        ----------
+        hist_threshold_wan : float
+            历史5日单笔成交额95分位门槛（万元），由 T-1 选股时预算并写入池子文件。
+            若为 0，则退回市值自适应固定门槛（中小盘20万，大盘50万）。
+
+        sweep_ratio 口径（方法一）
+        --------------------------
+        超过 hist_threshold_wan 的买盘成交额之和 / 总买盘成交额
+        - 门槛来自该股历史5日数据，不受当天分位数"必然≈5%"的影响
+        - 数值越高，说明今日相对历史水平有异常大单堆积
+        """
         df = self.tick_df.copy()
-        # 成交金额(万元) = price * volume * 0.01 (因为 volume is in 手, price in 元)
+        # 成交金额(万元) = price * volume * 0.01 (volume 单位：手，price 单位：元)
         df["成交金额_万"] = df[PRICE_COL] * df[VOL_COL] * 0.01
-        active_buy = df[df[SIDE_COL] == "买盘"]
+        active_buy  = df[df[SIDE_COL] == "买盘"]
         active_sell = df[df[SIDE_COL] == "卖盘"]
+
         total_active_vol = active_buy[VOL_COL].sum() + active_sell[VOL_COL].sum()
-        aggression_ratio = float(active_buy[VOL_COL].sum() / total_active_vol) if total_active_vol > 0 else 0.5
-        
-        # 市值自适应大单扫货门槛：>=200亿使用大盘阈值(50万)，<200亿使用中小盘阈值(20万)
+        aggression_ratio = (
+            float(active_buy[VOL_COL].sum() / total_active_vol)
+            if total_active_vol > 0 else 0.5
+        )
+
+        # ---- 固定门槛：旧口径，用于 sweep_count / sweep_amount_wan ----
         is_large = (self.market_cap >= 2e10) if self.market_cap > 0 else False
-        sweep_threshold = SWEEP_MIN_AMOUNT_WAN_LARGE if is_large else SWEEP_MIN_AMOUNT_WAN_SMALL
-        sweep_orders = active_buy[active_buy["成交金额_万"] >= sweep_threshold]
-        
-        # New sweep_ratio: proportion of single‑trade amounts that are >= 95th percentile
-        single_amounts = active_buy["成交金额_万"].values
-        if len(single_amounts) == 0:
-            sweep_ratio = 0.0
+        fixed_threshold = SWEEP_MIN_AMOUNT_WAN_LARGE if is_large else SWEEP_MIN_AMOUNT_WAN_SMALL
+        sweep_orders     = active_buy[active_buy["成交金额_万"] >= fixed_threshold]
+        sweep_amt        = float(sweep_orders["成交金额_万"].sum())
+
+        # ---- sweep_ratio：历史门槛 + 金额占比 ----
+        # 优先使用外部传入的历史5日95分位门槛；
+        # fallback：如果没有历史门槛，退到固定门槛（行为与旧版一致，但口径统一为金额占比）
+        threshold = hist_threshold_wan if hist_threshold_wan > 0 else fixed_threshold
+        total_buy_amt = float(active_buy["成交金额_万"].sum())
+        if total_buy_amt > 0:
+            sweep_above_hist = float(
+                active_buy.loc[active_buy["成交金额_万"] >= threshold, "成交金额_万"].sum()
+            )
+            sweep_ratio = sweep_above_hist / total_buy_amt
         else:
-            percentile_95 = np.percentile(single_amounts, 95)
-            high_trade_cnt = np.sum(single_amounts >= percentile_95)
-            sweep_ratio = high_trade_cnt / len(single_amounts)
+            sweep_ratio = 0.0
 
         return AggressionResult(
             aggression_ratio=aggression_ratio,
@@ -174,10 +197,10 @@ class StockAdvancedAnalyzer:
         return int((splits >= 3).sum())
 
     # ---------- 严谨量化评分体系 (摒弃白送分与量纲偏误) ----------
-    def compute_score(self) -> AnalyzerReport:
-        vbp = self.analyze_vbp()
-        sens = self.analyze_sensitivity()
-        aggr = self.analyze_aggression()
+    def compute_score(self, hist_threshold_wan: float = 0.0) -> AnalyzerReport:
+        vbp    = self.analyze_vbp()
+        sens   = self.analyze_sensitivity()
+        aggr   = self.analyze_aggression(hist_threshold_wan=hist_threshold_wan)
         splits = self.detect_splits()
 
         score = 0
