@@ -17,8 +17,18 @@ api_server.log
 *.pem
 .env
 
+# Data & Cache (交易日历缓存与运行时生成的数据)
+*.parquet
+cache/
+data/
+src/data/pool/*.csv
+src/data/trade/*.csv
+src/watch_pool_*.csv
+src/watch_pool_latest.csv
+
 # IDE & OS
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
+

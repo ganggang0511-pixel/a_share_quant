@@ -45,6 +45,47 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# ---------- 请求限流中间件 (按 IP 滑动窗口，返回标准 429) ----------
+import time
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+RATE_LIMIT = int(os.environ.get("API_RATE_LIMIT_PER_MIN", 100))
+_WINDOW_SECONDS = 60
+_ip_request_log: Dict[str, List[float]] = {}
+_ip_log_lock = threading.Lock()
+
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    # 放行文档及健康检查接口
+    if request.url.path in ["/", "/docs", "/openapi.json", "/redoc"]:
+        return await call_next(request)
+
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.time()
+
+    with _ip_log_lock:
+        # 定期清理超时 IP 记录，防止内存持续增长
+        if len(_ip_request_log) > 1000:
+            stale_ips = [
+                ip for ip, times in _ip_request_log.items()
+                if not times or (now - times[-1] > _WINDOW_SECONDS)
+            ]
+            for ip in stale_ips:
+                del _ip_request_log[ip]
+
+        timestamps = _ip_request_log.get(client_ip, [])
+        timestamps = [t for t in timestamps if now - t < _WINDOW_SECONDS]
+        if len(timestamps) >= RATE_LIMIT:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Too Many Requests: Rate limit exceeded. Try again later."}
+            )
+        timestamps.append(now)
+        _ip_request_log[client_ip] = timestamps
+
+    return await call_next(request)
+
 # ---------- 安全鉴权依赖 ----------
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -56,14 +97,15 @@ def verify_api_auth(
     if not API_SECRET_KEY:
         # 开发/局域网模式下未配置密钥，直接放行
         return True
-    
+
     token = api_key or (bearer.credentials if bearer else None)
     if token != API_SECRET_KEY:
         raise HTTPException(
-            status_code=403,
-            detail="Forbidden: Invalid or missing API Key. Please provide via 'X-API-Key' header or 'Authorization: Bearer <token>'."
+            status_code=401,
+            detail="Unauthorized: Invalid or missing API Key. Please provide via 'X-API-Key' header or 'Authorization: Bearer <token>'."
         )
     return True
+
 
 # ---------- 状态跟踪 ----------
 _screener_lock = threading.Lock()
@@ -115,7 +157,7 @@ def root():
         "docs_url": "/docs"
     }
 
-@app.get("/api/snipe", summary="09:25 集合竞价狙击决断 (Agent 核心工具)")
+@app.get("/api/snipe", summary="09:25 集合竞价狙击决断 (Agent 核心工具)", dependencies=[Depends(verify_api_auth)])
 def api_snipe(pool_date: Optional[str] = Query(None, description="指定历史池日期(如 20261012)，默认读取最新池")):
     """
     智能体（OpenClaw/AgentScope）可直接调用的集合竞价狙击工具：
@@ -152,21 +194,33 @@ def api_snipe(pool_date: Optional[str] = Query(None, description="指定历史�
         "all_rankings": records
     }
 
-@app.get("/api/pool/latest", summary="获取最新 T-1 候选股票池")
+@app.get("/api/pool/latest", summary="获取最新 T-1 候选股票池", dependencies=[Depends(verify_api_auth)])
 def get_latest_pool():
-    latest_path = project_root / "src" / "watch_pool_latest.csv"
-    if not latest_path.exists():
+    script_dir = project_root / "src"
+    latest_path = script_dir / "watch_pool_latest.csv"
+
+    # 优先查找最新的 watch_pool_*_exec_*.csv 或 watch_pool_latest.csv
+    candidates = list(script_dir.glob("watch_pool_*_exec_*.csv"))
+    if latest_path.exists():
+        candidates.append(latest_path)
+    if not candidates:
+        archive_candidates = list((project_root / "src" / "data" / "pool").glob("watch_pool_*.csv"))
+        candidates.extend(archive_candidates)
+
+    if not candidates:
         raise HTTPException(status_code=404, detail="最新股票池文件尚未生成，请先触发 /api/screen")
-    
-    df = pd.read_csv(latest_path)
+
+    target_file = max(candidates, key=lambda f: f.stat().st_mtime)
+    df = pd.read_csv(target_file)
     df = df.where(pd.notnull(df), None)
     return {
+        "source_file": target_file.name,
         "count": len(df),
-        "updated_at": datetime.fromtimestamp(latest_path.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+        "updated_at": datetime.fromtimestamp(target_file.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
         "stocks": df.to_dict(orient="records")
     }
 
-@app.get("/api/pool/history", summary="列出所有按日期归档的历史股票池")
+@app.get("/api/pool/history", summary="列出所有按日期归档的历史股票池", dependencies=[Depends(verify_api_auth)])
 def list_history_pools():
     pool_dir = project_root / "src" / "data" / "pool"
     if not pool_dir.exists():
@@ -179,7 +233,7 @@ def list_history_pools():
         "available_dates": dates
     }
 
-@app.get("/api/pool/history/{pool_date}", summary="获取指定日期的历史股票池")
+@app.get("/api/pool/history/{pool_date}", summary="获取指定日期的历史股票池", dependencies=[Depends(verify_api_auth)])
 def get_history_pool(pool_date: str):
     file_path = project_root / "src" / "data" / "pool" / f"watch_pool_{pool_date}.csv"
     if not file_path.exists():
@@ -205,8 +259,8 @@ def _background_screen_task():
     finally:
         _screener_state["is_running"] = False
 
-@app.post("/api/screen", summary="触发盘后选股任务 (异步后台，需鉴权)")
-def trigger_screening(background_tasks: BackgroundTasks, _auth: bool = Depends(verify_api_auth)):
+@app.post("/api/screen", summary="触发盘后选股任务 (异步后台，需鉴权)", dependencies=[Depends(verify_api_auth)])
+def trigger_screening(background_tasks: BackgroundTasks):
     global _screener_state
     if _screener_state["is_running"]:
         return {
@@ -227,11 +281,11 @@ def trigger_screening(background_tasks: BackgroundTasks, _auth: bool = Depends(v
         "start_time": _screener_state["last_run_time"]
     }
 
-@app.get("/api/screen/status", summary="查询选股任务运行状态")
+@app.get("/api/screen/status", summary="查询选股任务运行状态", dependencies=[Depends(verify_api_auth)])
 def get_screen_status():
     return _screener_state
 
-@app.get("/api/stock/{code}", summary="实时分析单只股票订单流与筹码密集峰 (POC)")
+@app.get("/api/stock/{code}", summary="实时分析单只股票订单流与筹码密集峰 (POC)", dependencies=[Depends(verify_api_auth)])
 def analyze_single_stock(code: str, market_cap: Optional[float] = Query(None, description="流通市值(元)，用于自适应大单门槛")):
     """
     输入 6 位股票代码（如 300308 或 600519），实时拉取最新分笔明细并计算：
@@ -255,13 +309,13 @@ def analyze_single_stock(code: str, market_cap: Optional[float] = Query(None, de
         "details": report.details
     }
 
-@app.get("/api/trade/ledger", summary="查看向前纸面交易历史结算账本")
+@app.get("/api/trade/ledger", summary="查看向前纸面交易历史结算账本", dependencies=[Depends(verify_api_auth)])
 def get_paper_trading_ledger():
     ledger_path = project_root / "src" / "data" / "trade" / "paper_trading_ledger.csv"
     if not ledger_path.exists():
         return {
             "count": 0,
-            "message": "纸面交易账本尚无记录。盘后调用 python -m src.paper_tracker 可自动结算累积样本。"
+            "message": "纸面交易账本尚无记录。盘后调用 python run_all.py tracker 可自动结算累积样本。"
         }
     df = pd.read_csv(ledger_path)
     df = df.where(pd.notnull(df), None)
@@ -269,6 +323,7 @@ def get_paper_trading_ledger():
         "count": len(df),
         "records": df.to_dict(orient="records")
     }
+
 
 # ---------- 启动脚本入口 ----------
 if __name__ == "__main__":

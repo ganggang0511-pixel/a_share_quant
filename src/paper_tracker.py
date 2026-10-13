@@ -71,13 +71,8 @@ LEDGER_PATH = TRADE_DIR / "paper_trading_ledger.csv"
 
 def _get_next_trading_day(date_str: str) -> str:
     """返回给定日期的下一个交易日（YYYYMMDD）"""
-    from utils.trading_calendar import get_trade_calendar
-    cal = get_trade_calendar()
-    dates = sorted(set(cal["trade_date"].astype(str)))
-    for d in dates:
-        if d > date_str:
-            return d
-    return date_str
+    from utils.trading_calendar import get_next_trading_day
+    return get_next_trading_day(date_str)
 
 def _calc_vwap(symbol: str, trade_date: str) -> float:
     """计算 09:30‑09:35 区间的 VWAP（成交额 / 成交量），若获取失败返回 0.0"""
@@ -112,13 +107,9 @@ def _get_open_price_next_day(symbol: str, trade_date: str) -> float:
 
 def _get_prev_trading_day(date_str: str) -> str:
     """返回给定日期的上一个交易日（YYYYMMDD），避免周一 -1 = 周日的问题"""
-    from utils.trading_calendar import get_trade_calendar
-    cal = get_trade_calendar()
-    dates = sorted(set(cal["trade_date"].astype(str)))
-    for d in reversed(dates):
-        if d < date_str:
-            return d
-    return date_str
+    from utils.trading_calendar import get_prev_trading_day
+    return get_prev_trading_day(date_str)
+
 
 
 def _limit_prices(pre_close: float, code: str, name: str = "") -> tuple:
@@ -198,7 +189,8 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
       - 一字跌停：T+1 日 open <= T+1 日跌停价 且 high == low → 无法卖出
     """
     if trade_date is None:
-        trade_date = datetime.now().strftime("%Y%m%d")
+        today_str = datetime.now().strftime("%Y%m%d")
+        trade_date = _get_prev_trading_day(today_str)
 
     # 用交易日历获取 signal 和 exit 日期
     exit_date = _get_next_trading_day(trade_date)

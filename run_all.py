@@ -15,15 +15,23 @@ def run_sniper():
     from src.auction_sniper import main as sniper_main
     sniper_main()
 
+def run_tracker():
+    from src.paper_tracker import evaluate_day_settlement
+    evaluate_day_settlement()
+
 if __name__ == "__main__":
-    # Simple CLI: "python run_all.py screener" or "python run_all.py sniper" or no args to run both sequentially
+    # Simple CLI: "python run_all.py screener" or "python run_all.py sniper" or "python run_all.py tracker"
     if len(sys.argv) > 1:
-        if sys.argv[1] == "screener":
+        cmd = sys.argv[1].lower()
+        if cmd == "screener":
             run_screener()
-        elif sys.argv[1] == "sniper":
+        elif cmd == "sniper":
             run_sniper()
+        elif cmd == "tracker":
+            run_tracker()
         else:
-            print(f"Unknown command {sys.argv[1]}. Use 'screener' or 'sniper'.")
+            print(f"Unknown command {sys.argv[1]}. Use 'screener', 'sniper', or 'tracker'.")
     else:
         run_screener()
         run_sniper()
+

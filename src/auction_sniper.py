@@ -46,32 +46,27 @@ def get_realtime_tx_quotes(symbols):
 def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
     script_dir = Path(__file__).resolve().parent
     if pool_path is None:
-        # 从交易日历获取正确的 signal 日期（上一个交易日）和 exec 日期（今日）
         try:
-            from utils.trading_calendar import get_trade_calendar
-            from datetime import date
-            cal = get_trade_calendar()
-            trade_dates = sorted(set(cal["trade_date"].astype(str)))
+            from utils.trading_calendar import get_prev_trading_day
             today_str = datetime.now().strftime("%Y%m%d")
-            # 找到今天之前的最近交易日作为 signal_date
-            signal_date = None
-            for d in reversed(trade_dates):
-                if d < today_str:
-                    signal_date = d
-                    break
-            if signal_date is None:
-                signal_date = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
-        except Exception:
-            signal_date = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
-            today_str = datetime.now().strftime("%Y%m%d")
-
-        target_path = script_dir / f"watch_pool_{signal_date}_exec_{today_str}.csv"
+            signal_date = get_prev_trading_day(today_str)
+            target_path = script_dir / f"watch_pool_{signal_date}_exec_{today_str}.csv"
+            # 若具体日期的执行文件未找到，回退到最新的固定名称观察池
+            if not target_path.exists():
+                latest_fallback = script_dir / "watch_pool_latest.csv"
+                if latest_fallback.exists():
+                    logger.info("未找到 %s，回退读取最新观察池 %s", target_path.name, latest_fallback.name)
+                    target_path = latest_fallback
+        except Exception as e:
+            logger.warning("交易日历获取失败，回退至最新池: %s", e)
+            target_path = script_dir / "watch_pool_latest.csv"
     else:
         target_path = Path(pool_path)
 
     if not target_path.exists():
         logger.error("未找到观察池文件: %s，请先运行选股流程", target_path)
         return pd.DataFrame()
+
 
     pool_df = pd.read_csv(target_path)
     if pool_df.empty or "代码" not in pool_df.columns:
@@ -191,7 +186,7 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
     return pd.DataFrame(evaluated).sort_values("竞价得分", ascending=False).reset_index(drop=True)
 
 def main():
-    from utils.trading_calendar import is_trading_day
+    from utils.trading_calendar import is_trading_day, get_prev_trading_day
     today_str = datetime.now().strftime("%Y%m%d")
     if not is_trading_day(today_str):
         logger.info(f"非交易日 {today_str}，跳过竞价抓取")
@@ -202,12 +197,13 @@ def main():
         script_dir = Path(__file__).resolve().parent
         trade_dir = script_dir / "data" / "trade"
         trade_dir.mkdir(parents=True, exist_ok=True)
-        signal_date = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
+        signal_date = get_prev_trading_day(today_str)
         csv_history = trade_dir / f"sniper_result_{signal_date}_exec_{today_str}.csv"
-        csv_latest = trade_dir / f"sniper_result_latest_{today_str}.csv"
+        csv_latest = trade_dir / "sniper_result_latest.csv"
         result_df.to_csv(csv_history, index=False, encoding="utf-8-sig")
         result_df.to_csv(csv_latest, index=False, encoding="utf-8-sig")
-        logger.info(f"09:25 决断结果已保存至 {csv_history} 及 {csv_latest}")
+        logger.info(f"09:25 决断结果已保存至 {csv_history} 及固定最新文件 {csv_latest}")
 
 if __name__ == "__main__":
     main()
+

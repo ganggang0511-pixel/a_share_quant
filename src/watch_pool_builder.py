@@ -307,12 +307,15 @@ def screen_one(row: pd.Series) -> dict:
 
 def main():
     # 交易日校验
-    from utils.trading_calendar import is_trading_day
+    from utils.trading_calendar import is_trading_day, get_next_trading_day
     today_str = datetime.now().strftime("%Y%m%d")
     if not is_trading_day(today_str):
         logger.info(f"非交易日 {today_str}，跳过选股结果保存")
         return
-    signal_date = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
+    # S 日（选股信号日）为今日，exec 日（竞价执行日）为下一个交易日
+    signal_date = today_str
+    exec_date = get_next_trading_day(today_str)
+
     logger.info("1. 抓取全市场行情并执行风格市值初筛 (%s)…", POOL_STYLE)
     universe = get_universe()
     logger.info("2. 执行市值自适应换手与动量筛选…")
@@ -335,20 +338,25 @@ def main():
     ok = df[df["状态"] == "ok"].sort_values("评分", ascending=False).reset_index(drop=True)
     top25 = ok.head(25)
 
-    # 保存供次日竞价使用，使用统一命名
     script_dir = Path(__file__).resolve().parent
-    out_path = script_dir / f"watch_pool_{signal_date}_exec_{today_str}.csv"
+    # 1. 供次日竞价精准对接：watch_pool_{signal}_exec_{exec}.csv
+    out_path = script_dir / f"watch_pool_{signal_date}_exec_{exec_date}.csv"
     top25.to_csv(out_path, index=False, encoding="utf-8-sig")
 
-    # 历史归档（仅按交易日保存）
+    # 2. 保持固定命名的 latest 观察池（供 API 和简易调用读取）
+    latest_path = script_dir / "watch_pool_latest.csv"
+    top25.to_csv(latest_path, index=False, encoding="utf-8-sig")
+
+    # 3. 历史归档（按信号日归档）
     archive_dir = script_dir / "data" / "pool"
     archive_dir.mkdir(parents=True, exist_ok=True)
-    archive_path = archive_dir / f"watch_pool_{today_str}.csv"
+    archive_path = archive_dir / f"watch_pool_{signal_date}.csv"
     top25.to_csv(archive_path, index=False, encoding="utf-8-sig")
 
-    logger.info("=== T-1 选股完成，已保存最新至 %s，历史归档至 %s ===", out_path, archive_path)
+    logger.info("=== T-1 选股完成，已保存执行文件至 %s，更新最新池至 %s，历史归档至 %s ===", out_path, latest_path, archive_path)
     cols = ["评分", "代码", "名称", "流通市值(亿)", "收盘价", "POC上沿", "突破", "主动买入比", "扫货金额(万)", "得分项"]
     logger.info("\n%s", top25[cols].head(15).to_string(index=False))
+
 
 if __name__ == "__main__":
     main()

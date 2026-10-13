@@ -1,30 +1,44 @@
-import unittest
+"""Tests for the real limit_prices() function in watch_pool_builder.
 
-def limit_prices(code: str, pre_close: float) -> dict:
-    """Calculate A‑share daily limit up/down prices.
-    - 主板/中小板: 10% 上下限
-    - 创业板、科创板 (代码以 300 或 688 开头): 20%
-    - ST 股票: 5%
-    Returns dict with keys 'upper' and 'lower' rounded to 2 decimals.
-    """
-    rate = 0.10
-    if code.startswith(('300', '688')):
-        rate = 0.20
-    if 'ST' in code.upper():
-        rate = 0.05
-    upper = round(pre_close * (1 + rate), 2)
-    lower = round(pre_close * (1 - rate), 2)
-    return {'upper': upper, 'lower': lower}
+The function signature is:
+    limit_prices(pre_close: float, code: str, name: str) -> (float, float)
+Returns (limit_up_price, limit_down_price).
+"""
+import unittest
+from src.watch_pool_builder import limit_prices
+
 
 class TestLimitPrices(unittest.TestCase):
-    def test_main_board(self):
-        self.assertEqual(limit_prices('600000', 10.0), {'upper': 11.0, 'lower': 9.0})
-    def test_entrepreneurial_board(self):
-        self.assertEqual(limit_prices('300001', 20.0), {'upper': 24.0, 'lower': 16.0})
-    def test_scitech_board(self):
-        self.assertEqual(limit_prices('688888', 30.0), {'upper': 36.0, 'lower': 24.0})
-    def test_st_stock(self):
-        self.assertEqual(limit_prices('ST600001', 8.0), {'upper': 8.4, 'lower': 7.6})
+    def test_main_board_limit_up(self):
+        """主板股票涨跌停为 ±10%"""
+        up, down = limit_prices(10.0, "600000", "工商银行")
+        self.assertAlmostEqual(up,   11.0, places=2)
+        self.assertAlmostEqual(down,  9.0, places=2)
 
-if __name__ == '__main__':
+    def test_chuangyeban(self):
+        """创业板 (30xxxx) 涨跌停为 ±20%"""
+        up, down = limit_prices(20.0, "300001", "某创业板股")
+        self.assertAlmostEqual(up,   24.0, places=2)
+        self.assertAlmostEqual(down, 16.0, places=2)
+
+    def test_kechuangban(self):
+        """科创板 (688xxx) 涨跌停为 ±20%"""
+        up, down = limit_prices(30.0, "688001", "某科创板股")
+        self.assertAlmostEqual(up,   36.0, places=2)
+        self.assertAlmostEqual(down, 24.0, places=2)
+
+    def test_st_stock(self):
+        """ST 股票涨跌停为 ±5%"""
+        up, down = limit_prices(8.0, "600001", "ST某股")
+        self.assertAlmostEqual(up,   8.40, places=2)
+        self.assertAlmostEqual(down, 7.60, places=2)
+
+    def test_invalid_pre_close(self):
+        """前收盘价 <=0 时返回 (inf, -inf)，不应崩溃"""
+        up, down = limit_prices(0.0, "600000", "正常股")
+        self.assertEqual(up,   float("inf"))
+        self.assertEqual(down, float("-inf"))
+
+
+if __name__ == "__main__":
     unittest.main()

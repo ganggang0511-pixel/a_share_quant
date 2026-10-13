@@ -1,6 +1,6 @@
 #!/bin/bash
 set -e
-# 交易日校验\n# 如果今天不是交易日，则直接退出容器入口，避免无意义的任务执行\n today=$(date +%Y%m%d)\n if ! python - <<EOF\nimport sys\nfrom utils.trading_calendar import is_trading_day\nsys.exit(0) if is_trading_day('$today') else sys.exit(1)\nEOF\n then\n    echo "[✗] 非交易日 $today，容器入口提前退出"\n    exit 0\n fi
+
 # 确保数据和日志目录存在
 mkdir -p /app/src/data/pool /app/src/data/trade /app/logs
 
@@ -15,24 +15,27 @@ export STAMP_TAX_BPS=${STAMP_TAX_BPS:-5.0}
 export SLIPPAGE_BPS=${SLIPPAGE_BPS:-15.0}
 EOF
 chmod +x /app/cron_env.sh
+
 CRON_FILE="/etc/cron.d/quant_cron"
 cat << EOF > "$CRON_FILE"
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 TZ=Asia/Shanghai
-# 15:40 选股
-40 15 * * 1-5 root source /app/cron_env.sh && cd /app && python run_all.py screener >> /app/logs/screener_cron.log 2>&1
 # 09:24:20 预热竞价狙击
 24 09 * * 1-5 root source /app/cron_env.sh && sleep 20 && cd /app && python run_all.py sniper >> /app/logs/sniper_cron.log 2>&1
+# 15:40 选股
+40 15 * * 1-5 root source /app/cron_env.sh && cd /app && python run_all.py screener >> /app/logs/screener_cron.log 2>&1
+# 16:00 T+1 纸面交易结算
+00 16 * * 1-5 root source /app/cron_env.sh && cd /app && python run_all.py tracker >> /app/logs/tracker_cron.log 2>&1
 EOF
 
 chmod 0644 "$CRON_FILE"
-crontab "$CRON_FILE"
 
-# 启动 cron 守护进程
+# 启动 cron 守护进程 (/etc/cron.d/ 由 cron 守护进程自动扫描加载，无需重复 crontab "$CRON_FILE")
 service cron start || cron
 
-echo "[√] Docker 内部 Crontab 定时任务已启动 (15:40 选股 & 09:24:20 竞价狙击)"
+echo "[√] Docker 内部 Crontab 定时任务已启动 (09:24 竞价狙击 & 15:40 选股 & 16:00 T+1结算)"
+
 
 # 启动 FastAPI 微服务
 exec uvicorn api_server:app --host 0.0.0.0 --port 8000
