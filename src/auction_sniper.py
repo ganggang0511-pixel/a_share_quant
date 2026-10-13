@@ -46,7 +46,26 @@ def get_realtime_tx_quotes(symbols):
 def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
     script_dir = Path(__file__).resolve().parent
     if pool_path is None:
-        target_path = script_dir / WATCH_POOL_FILE
+        # 从交易日历获取正确的 signal 日期（上一个交易日）和 exec 日期（今日）
+        try:
+            from utils.trading_calendar import get_trade_calendar
+            from datetime import date
+            cal = get_trade_calendar()
+            trade_dates = sorted(set(cal["trade_date"].astype(str)))
+            today_str = datetime.now().strftime("%Y%m%d")
+            # 找到今天之前的最近交易日作为 signal_date
+            signal_date = None
+            for d in reversed(trade_dates):
+                if d < today_str:
+                    signal_date = d
+                    break
+            if signal_date is None:
+                signal_date = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
+        except Exception:
+            signal_date = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
+            today_str = datetime.now().strftime("%Y%m%d")
+
+        target_path = script_dir / f"watch_pool_{signal_date}_exec_{today_str}.csv"
     else:
         target_path = Path(pool_path)
 
@@ -65,15 +84,15 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
     ]
     logger.info("获取 %d 只标的的 09:25 集合竞价数据…", len(symbols))
     
-    # 集合竞价切片等待机制：A股09:25:00撮合，沪市/科创/创业板通常在 09:25:05~09:25:25 陆续完成广播
+    # 记录抓取时间并判断是否在集合竞价合法窗口 09:25:00-09:29:59
     import time
-    quotes = {}
-# 记录抓取时间并判断是否在集合竞价合法窗口 09:25:00‑09:29:59
-_fetch_time = datetime.now()
-_valid_window = datetime.time(9, 25, 0) <= _fetch_time.time() <= datetime.time(9, 29, 59)
-if not _valid_window:
-    logger.warning("抓取时间 %s 不在 09:25‑09:29:59 窗口内，后续竞价抢筹判断将标记为无效", _fetch_time)
+    from datetime import time as _time
+    _fetch_time = datetime.now()
+    _valid_window = _time(9, 25, 0) <= _fetch_time.time() <= _time(9, 29, 59)
+    if not _valid_window:
+        logger.warning("抓取时间 %s 不在 09:25-09:29:59 窗口内，后续竞价抢筹判断将标记为无效", _fetch_time)
 
+    quotes = {}
     for attempt in range(15):  # 最多等待约30秒
         quotes = get_realtime_tx_quotes(symbols)
         valid_count = sum(1 for q in quotes.values() if q.get("open_price", 0) > 0)
@@ -129,10 +148,11 @@ if not _valid_window:
                 logger.warning(f"获取历史成交额失败 {code_str}: {e}")
                 return 0.0
 
-                avg_amount_wan = _avg_recent_amount(code)
+        avg_amount_wan = _avg_recent_amount(code)
         amt_ratio = amt / avg_amount_wan if avg_amount_wan > 0 else 0.0
         # 是否在合法抓取窗口内（仅在首次抓取时记录一次）
         amt_ok = _valid_window and (amt_ratio >= AUCTION_AMOUNT_RATIO_THRESHOLD)
+
         if _valid_window:
             if amt_ok:
                 signals.append(f"竞价抢筹达标 (ratio={amt_ratio:.2%})")
