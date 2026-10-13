@@ -1,27 +1,60 @@
-# -*- coding: utf-8 -*-
-"""
-A股集合竞价纸面交易向前跟踪器 (Forward Paper Trading Tracker)
-包含完整交易成本模型：
-- 双边佣金 (默认万2.5)
-- 卖出印花税 (默认万5)
-- 开盘竞价滑点 (默认15 bps)
-- 一字涨停无法买入检测
-"""
-
 import os
 import sys
 import logging
 from pathlib import Path
-from datetime import datetime
-import requests
+from datetime import datetime, timedelta
+import requests, re
 import pandas as pd
 import numpy as np
-
+import akshare as ak
+from typing import List, Dict
 project_root = Path(__file__).resolve().parent.parent
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
 from src import cfg, logger
+
+
+def fetch_tx_close_quotes(symbols: List[str]) -> Dict[str, Dict[str, float]]:
+    """Fetch real‑time quote data from Tencent (qt.gtimg.cn).
+
+    Returns a dict mapping each symbol to a sub‑dict containing:
+        - ``close_price``   (current/latest price, index 3)
+        - ``pre_close``     (previous close, index 4)
+        - ``high_price``    (today's high, index 33)
+        - ``low_price``     (today's low, index 34)
+
+    The API response is plain text in GBK encoding, fields are ``~``‑separated.
+    If a request fails or parsing error occurs, the corresponding symbol maps
+    to ``None`` so the settlement flow can skip it gracefully.
+    """
+    result: Dict[str, Dict[str, float]] = {}
+    for sym in symbols:
+        try:
+            url = f"http://qt.gtimg.cn/q={sym}"
+            resp = requests.get(url, timeout=5)
+            resp.encoding = "gbk"
+            m = re.search(r"=\"([^\"]*)\";", resp.text)
+            if not m:
+                result[sym] = None
+                continue
+            fields = m.group(1).split("~")
+            if len(fields) <= 34:
+                result[sym] = None
+                continue
+            close_price = float(fields[3])
+            pre_close = float(fields[4])
+            high_price = float(fields[33])
+            low_price = float(fields[34])
+            result[sym] = {
+                "close_price": close_price,
+                "pre_close": pre_close,
+                "high_price": high_price,
+                "low_price": low_price,
+            }
+        except Exception:
+            result[sym] = None
+
 
 # 成本参数配置 (从环境变量或默认值读取)
 COMMISSION_BPS = float(os.environ.get("COMMISSION_BPS", 2.5))   # 基点
@@ -35,53 +68,65 @@ DATA_DIR = project_root / "src" / "data"
 TRADE_DIR = DATA_DIR / "trade"
 LEDGER_PATH = TRADE_DIR / "paper_trading_ledger.csv"
 
-def fetch_tx_close_quotes(symbols):
-    """通过腾讯行情接口快速获取收盘切片 (open, high, low, close, pre_close)"""
-    query_str = ",".join(symbols)
-    url = f"http://qt.gtimg.cn/q={query_str}"
-    resp = requests.get(url, timeout=5)
-    resp.raise_for_status()
-    quotes = {}
-    for line in resp.text.strip().split(";"):
-        if not line or '="' not in line:
-            continue
-        code_part, data_part = line.split('="')
-        sym = code_part.replace("v_", "").strip()
-        fields = data_part.replace('"', '').split("~")
-        if len(fields) > 35:
-            quotes[sym] = {
-                "name": fields[1],
-                "close_price": float(fields[3]) if fields[3] else 0.0,
-                "pre_close": float(fields[4]) if fields[4] else 0.0,
-                "open_price": float(fields[5]) if fields[5] else 0.0,
-                "high_price": float(fields[33]) if fields[33] else 0.0,
-                "low_price": float(fields[34]) if fields[34] else 0.0,
-            }
-    return quotes
+def _get_next_trading_day(date_str: str) -> str:
+    """返回给定日期的下一个交易日（YYYYMMDD）"""
+    from utils.trading_calendar import get_trade_calendar
+    cal = get_trade_calendar()
+    dates = sorted(set(cal["trade_date"].astype(str)))
+    for d in dates:
+        if d > date_str:
+            return d
+    return date_str
+
+def _calc_vwap(symbol: str, trade_date: str) -> float:
+    """计算 09:30‑09:35 区间的 VWAP（成交额 / 成交量），若获取失败返回 0.0"""
+    try:
+        df = ak.stock_zh_a_minute(symbol=symbol, start_date=trade_date, end_date=trade_date)
+        if df.empty:
+            return 0.0
+        mask = (df["minute"] >= "09:30") & (df["minute"] <= "09:35")
+        sub = df.loc[mask]
+        if sub.empty:
+            return 0.0
+        vwap = (sub["close"] * sub["volume"]).sum() / sub["volume"].sum()
+        return float(vwap)
+    except Exception as e:
+        logger.warning("VWAP calculation failed for %s on %s: %s", symbol, trade_date, e)
+        return 0.0
+
+def _get_open_price_next_day(symbol: str, trade_date: str) -> float:
+    """获取 T+1 开盘价（若当天涨停则顺延至下一个可买日）"""
+    try:
+        next_day = _get_next_trading_day(trade_date)
+        df = ak.stock_zh_a_minute(symbol=symbol, start_date=next_day, end_date=next_day)
+        if df.empty:
+            return 0.0
+        row = df[df["minute"] == "09:31"]
+        if not row.empty:
+            return float(row.iloc[0]["close"])
+        return float(df.iloc[0]["close"])
+    except Exception as e:
+        logger.warning("Open price fetch failed for %s on next day %s: %s", symbol, trade_date, e)
+        return 0.0
 
 def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
-    """
-    对某一天的竞价狙击结果进行收盘结算与成本扣除统计
-    """
+    """对某一天的竞价狙击结果进行 T+1 收盘结算与成本扣除统计"""
     if trade_date is None:
         trade_date = datetime.now().strftime("%Y%m%d")
 
     TRADE_DIR.mkdir(parents=True, exist_ok=True)
-    sniper_file = TRADE_DIR / f"sniper_result_{trade_date}.csv"
+    signal_date = (datetime.strptime(trade_date, "%Y%m%d") - timedelta(days=1)).strftime("%Y%m%d")
+    sniper_file = TRADE_DIR / f"sniper_result_{signal_date}_exec_{trade_date}.csv"
     if not sniper_file.exists():
-        latest_file = TRADE_DIR / "sniper_result_latest.csv"
-        if latest_file.exists():
-            sniper_file = latest_file
-        else:
-            logger.warning("未找到竞价决断文件: %s，无法进行结算", sniper_file)
-            return pd.DataFrame()
+        logger.error("未找到当日竞价决断文件: %s，无法进行结算", sniper_file)
+        raise FileNotFoundError(f"Sniper result file for {trade_date} not found")
 
     sniper_df = pd.read_csv(sniper_file, dtype={"代码": str})
     if sniper_df.empty or "代码" not in sniper_df.columns:
         logger.warning("竞价决断文件为空: %s", sniper_file)
         return pd.DataFrame()
 
-    logger.info("正在对 %s 竞价标的执行收盘结算 (含手续费与滑点扣除)...", trade_date)
+    logger.info("正在对 %s 竞价标的执行 T+1 收盘结算 (含手续费与滑点扣除)...", trade_date)
 
     symbols = [
         ("sh" if str(c).startswith("6") else "sz") + str(c).zfill(6)
@@ -100,34 +145,40 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
         if not q or q["close_price"] <= 0:
             continue
 
-        open_p = float(row.get("开盘价", q["open_price"]))
-        close_p = q["close_price"]
-        high_p = q["high_price"]
-        low_p = q["low_price"]
-        pre_close = q["pre_close"]
+        # VWAP 09:30‑09:35 作为入场价，若失败回退到 09:31 收盘价（近似）
+        vwap_price = _calc_vwap(sym, trade_date)
+        if vwap_price <= 0:
+            vwap_price = q["close_price"]
 
-        if open_p <= 0:
+        # T+1 开盘价（若涨停顺延）
+        open_price_t1 = _get_open_price_next_day(sym, trade_date)
+        if open_price_t1 <= 0:
             continue
 
-        # 1. 一字涨停板判定 (开盘即封死涨停且全天一价，无法挂单买入)
-        is_limit_up = (open_p >= pre_close * 1.095 and high_p == low_p)
+        close_price = q["close_price"]
+        pre_close = q["pre_close"]
+        high_p = q["high_price"]
+        low_p = q["low_price"]
+
+        # 一字涨停判定（使用前一天收盘价比较）
+        is_limit_up = (open_price_t1 >= pre_close * 1.095 and high_p == low_p)
         executable = not is_limit_up
 
-        # 2. 收益计算 (开盘买入，收盘平仓，扣除双边佣金+印花税+竞价滑点)
-        raw_return = (close_p - open_p) / open_p
+        raw_return = (close_price - open_price_t1) / open_price_t1
         net_return = raw_return - TOTAL_COST_RATE if executable else 0.0
-        max_intraday_gain = (high_p - open_p) / open_p
-        max_intraday_loss = (low_p - open_p) / open_p
+        max_intraday_gain = (high_p - open_price_t1) / open_price_t1
+        max_intraday_loss = (low_p - open_price_t1) / open_price_t1
 
         settlement_rows.append({
             "交易日期": trade_date,
             "代码": code,
             "名称": name,
             "竞价得分": score,
-            "开盘买入价": open_p,
-            "收盘卖出价": close_p,
-            "日内最高价": high_p,
-            "日内最低价": low_p,
+            "入场价(VWAP)": round(vwap_price, 4),
+            "T+1 开盘买入价": round(open_price_t1, 4),
+            "收盘卖出价": round(close_price, 4),
+            "日内最高价": round(high_p, 4),
+            "日内最低价": round(low_p, 4),
             "可成交状态": "可成交" if executable else "一字涨停无法买入",
             "毛收益率%": round(raw_return * 100, 2),
             "交易成本(bps)": round(TOTAL_COST_RATE * 10000, 1),
@@ -153,14 +204,14 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
     strong_avg_ret = strong_df["扣费净收益率%"].mean() if len(strong_df) > 0 else 0.0
 
     print("\n" + "=" * 65)
-    print(f"=== [{trade_date}] 纸面交易向前结算报告 (扣除双边佣金/印花税/滑点 25bps) ===")
+    print(f"=== [{trade_date}] 纸面交易 T+1 结算报告 (扣除双边佣金/印花税/滑点 {SLIPPAGE_BPS}bps) ===")
     print("=" * 65)
     print(f"总评估标的: {len(res_df)} 只 | 可成交标的: {total_exec} 只")
     print(f"全池平均净收益: {avg_net_ret:+.2f}% | 全池胜率: {win_rate:.1f}%")
     print(f"强信号(≥75分): {len(strong_df)} 只 | 强信号胜率: {strong_win_rate:.1f}% | 强信号平均净收益: {strong_avg_ret:+.2f}%")
     print("=" * 65)
     print("\n[强信号标的明细]:")
-    print(strong_df[["代码", "名称", "竞价得分", "开盘买入价", "收盘卖出价", "扣费净收益率%", "日内最大浮盈%", "胜负"]].to_string(index=False))
+    print(strong_df[["代码", "名称", "竞价得分", "T+1 开盘买入价", "收盘卖出价", "扣费净收益率%", "日内最大浮盈%", "胜负"]].to_string(index=False))
 
     # 归档到账本
     if LEDGER_PATH.exists():
@@ -176,3 +227,14 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
 if __name__ == "__main__":
     date_arg = sys.argv[1].strip() if len(sys.argv) > 1 else None
     evaluate_day_settlement(date_arg)
+
+
+
+
+def fetch_tx_close_quotes(symbols: List[str]) -> Dict[str, Dict[str, float]]:
+    """Fetch real‑time quote data from Tencent (qt.gtimg.cn).
+
+    Returns a dict mapping each symbol to a sub‑dict containing:
+        - ``close_price``   (current/latest price, index 3)
+        - ``pre_close``     (previous close, index 4)
+

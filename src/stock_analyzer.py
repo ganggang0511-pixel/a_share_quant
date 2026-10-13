@@ -2,6 +2,7 @@ import logging
 import time
 from dataclasses import dataclass
 from typing import Dict, Tuple, List, Any
+import os
 
 import akshare as ak
 import pandas as pd
@@ -148,9 +149,14 @@ class StockAdvancedAnalyzer:
         sweep_threshold = SWEEP_MIN_AMOUNT_WAN_LARGE if is_large else SWEEP_MIN_AMOUNT_WAN_SMALL
         sweep_orders = active_buy[active_buy["成交金额_万"] >= sweep_threshold]
         
-        total_buy_amt = float(active_buy["成交金额_万"].sum())
-        sweep_amt = float(sweep_orders["成交金额_万"].sum())
-        sweep_ratio = float(sweep_amt / total_buy_amt) if total_buy_amt > 0 else 0.0
+        # New sweep_ratio: proportion of single‑trade amounts that are >= 95th percentile
+        single_amounts = active_buy["成交金额_万"].values
+        if len(single_amounts) == 0:
+            sweep_ratio = 0.0
+        else:
+            percentile_95 = np.percentile(single_amounts, 95)
+            high_trade_cnt = np.sum(single_amounts >= percentile_95)
+            sweep_ratio = high_trade_cnt / len(single_amounts)
 
         return AggressionResult(
             aggression_ratio=aggression_ratio,

@@ -1,7 +1,7 @@
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import pandas as pd
 import requests
@@ -21,7 +21,12 @@ MIN_TURNOVER_PCT = cfg.get("MIN_TURNOVER_PCT", 3.5)
 MAX_TURNOVER_PCT = cfg.get("MAX_TURNOVER_PCT", 20.0)
 MAX_TICK_CANDIDATES = cfg.get("MAX_TICK_CANDIDATES", 40)
 TOP_N = cfg.get("TOP_N", 300)
-MAX_WORKERS = cfg.get("MAX_WORKERS", 8)
+import os
+# 若在 Windows 上运行，避免多线程导致的 py_mini_racer 崩溃，强制单线程
+if os.name == "nt":
+    MAX_WORKERS = 1
+else:
+    MAX_WORKERS = cfg.get("MAX_WORKERS", 8)
 MOMENTUM_DAYS = cfg.get("MOMENTUM_DAYS", 20)
 DAY_RISE_BRAKE_RATIO = cfg.get("DAY_RISE_BRAKE_RATIO", 0.8)
 POC_DISTANCE_MAX = cfg.get("POC_DISTANCE_MAX", 0.05)
@@ -261,6 +266,13 @@ def screen_one(row: pd.Series) -> dict:
     return base
 
 def main():
+    # 交易日校验
+    from utils.trading_calendar import is_trading_day
+    today_str = datetime.now().strftime("%Y%m%d")
+    if not is_trading_day(today_str):
+        logger.info(f"非交易日 {today_str}，跳过选股结果保存")
+        return
+    signal_date = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
     logger.info("1. 抓取全市场行情并执行风格市值初筛 (%s)…", POOL_STYLE)
     universe = get_universe()
     logger.info("2. 执行市值自适应换手与动量筛选…")
@@ -283,13 +295,12 @@ def main():
     ok = df[df["状态"] == "ok"].sort_values("评分", ascending=False).reset_index(drop=True)
     top25 = ok.head(25)
 
-    # Persist pool for next-day auction step
+    # 保存供次日竞价使用，使用统一命名
     script_dir = Path(__file__).resolve().parent
-    out_path = script_dir / cfg.get("OUTPUT_WATCH_POOL", "watch_pool_latest.csv")
+    out_path = script_dir / f"watch_pool_{signal_date}_exec_{today_str}.csv"
     top25.to_csv(out_path, index=False, encoding="utf-8-sig")
 
-    # Persist pool by date for historical backtesting
-    today_str = datetime.now().strftime("%Y%m%d")
+    # 历史归档（仅按交易日保存）
     archive_dir = script_dir / "data" / "pool"
     archive_dir.mkdir(parents=True, exist_ok=True)
     archive_path = archive_dir / f"watch_pool_{today_str}.csv"

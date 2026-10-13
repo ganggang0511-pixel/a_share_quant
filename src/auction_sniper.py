@@ -1,7 +1,8 @@
 import logging
 import os
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
+import akshare as ak
 import requests
 import pandas as pd
 from tenacity import retry, stop_after_attempt, wait_exponential
@@ -14,6 +15,7 @@ AUCTION_AMOUNT_THRESHOLD_LARGE = cfg.get("AUCTION_AMOUNT_THRESHOLD_LARGE", 2000.
 AUCTION_PRICE_MIN_PCT = cfg.get("AUCTION_PRICE_MIN_PCT", 0.5)  # %
 AUCTION_PRICE_MAX_PCT = cfg.get("AUCTION_PRICE_MAX_PCT", 3.8)  # %
 WATCH_POOL_FILE = cfg.get("OUTPUT_WATCH_POOL", "watch_pool_latest.csv")
+AUCTION_AMOUNT_RATIO_THRESHOLD = cfg.get("AUCTION_AMOUNT_RATIO_THRESHOLD", 0.01)  # 竞价额占近5日均成交额的比例阈值
 
 @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=5))
 def get_realtime_tx_quotes(symbols):
@@ -66,6 +68,12 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
     # 集合竞价切片等待机制：A股09:25:00撮合，沪市/科创/创业板通常在 09:25:05~09:25:25 陆续完成广播
     import time
     quotes = {}
+# 记录抓取时间并判断是否在集合竞价合法窗口 09:25:00‑09:29:59
+_fetch_time = datetime.now()
+_valid_window = datetime.time(9, 25, 0) <= _fetch_time.time() <= datetime.time(9, 29, 59)
+if not _valid_window:
+    logger.warning("抓取时间 %s 不在 09:25‑09:29:59 窗口内，后续竞价抢筹判断将标记为无效", _fetch_time)
+
     for attempt in range(15):  # 最多等待约30秒
         quotes = get_realtime_tx_quotes(symbols)
         valid_count = sum(1 for q in quotes.values() if q.get("open_price", 0) > 0)
@@ -103,9 +111,35 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
         if market_cap <= 0 and "流通市值(亿)" in row:
             market_cap = float(row.get("流通市值(亿)", 0) or 0) * 1e8
 
-        amt_ok = amt >= (AUCTION_AMOUNT_THRESHOLD_LARGE if market_cap >= 2e10 else AUCTION_AMOUNT_THRESHOLD_SMALL)
-        if amt_ok:
-            signals.append("竞价抢筹达标")
+        # 计算近5个交易日的平均成交额（单位：万元）
+        def _avg_recent_amount(code_str: str) -> float:
+            try:
+                today_dt = datetime.now()
+                end_str = (today_dt - timedelta(days=1)).strftime("%Y%m%d")
+                start_str = (today_dt - timedelta(days=10)).strftime("%Y%m%d")
+                df = ak.stock_zh_a_hist(symbol=code_str, period="daily", start_date=start_str, end_date=end_str, adjust="")
+                if df.empty:
+                    return 0.0
+                # 取最近5个交易日
+                recent = df.tail(5)
+                # 成交额通常为元，转换为万元
+                amount_wan = recent["成交额"].astype(float).mean() / 10000.0
+                return amount_wan
+            except Exception as e:
+                logger.warning(f"获取历史成交额失败 {code_str}: {e}")
+                return 0.0
+
+                avg_amount_wan = _avg_recent_amount(code)
+        amt_ratio = amt / avg_amount_wan if avg_amount_wan > 0 else 0.0
+        # 是否在合法抓取窗口内（仅在首次抓取时记录一次）
+        amt_ok = _valid_window and (amt_ratio >= AUCTION_AMOUNT_RATIO_THRESHOLD)
+        if _valid_window:
+            if amt_ok:
+                signals.append(f"竞价抢筹达标 (ratio={amt_ratio:.2%})")
+        else:
+            signals.append("抓取时间无效")
+
+        # (duplicate signal handling removed)
 
         healthy_gap = AUCTION_PRICE_MIN_PCT <= auction_pct <= AUCTION_PRICE_MAX_PCT
         if healthy_gap:
@@ -139,15 +173,20 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
     return pd.DataFrame(evaluated).sort_values("竞价得分", ascending=False).reset_index(drop=True)
 
 def main():
+    from utils.trading_calendar import is_trading_day
+    today_str = datetime.now().strftime("%Y%m%d")
+    if not is_trading_day(today_str):
+        logger.info(f"非交易日 {today_str}，跳过竞价抓取")
+        return
     result_df = evaluate_auction_pool()
     if not result_df.empty:
         logger.info("\n===== 09:25 集合竞价决断排名（得分 >= 75 为强信号）=====\n%s", result_df.to_string(index=False))
         script_dir = Path(__file__).resolve().parent
         trade_dir = script_dir / "data" / "trade"
         trade_dir.mkdir(parents=True, exist_ok=True)
-        today_str = datetime.now().strftime("%Y%m%d")
-        csv_history = trade_dir / f"sniper_result_{today_str}.csv"
-        csv_latest = trade_dir / "sniper_result_latest.csv"
+        signal_date = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
+        csv_history = trade_dir / f"sniper_result_{signal_date}_exec_{today_str}.csv"
+        csv_latest = trade_dir / f"sniper_result_latest_{today_str}.csv"
         result_df.to_csv(csv_history, index=False, encoding="utf-8-sig")
         result_df.to_csv(csv_latest, index=False, encoding="utf-8-sig")
         logger.info(f"09:25 决断结果已保存至 {csv_history} 及 {csv_latest}")
