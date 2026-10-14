@@ -31,8 +31,11 @@ if __name__ == "__main__":
             date_arg = sys.argv[2].strip() if len(sys.argv) > 2 else None
             run_tracker(date_arg)
         else:
-            print(f"Unknown command {sys.argv[1]}. Use 'screener', 'sniper', or 'tracker'.")
+            print(f"[错误] 未知子命令 '{sys.argv[1]}'. 可用命令: 'screener', 'sniper', 或 'tracker [YYYYMMDD]'.")
+            sys.exit(1)
     else:
-        run_screener()
-        run_sniper()
+        print("用法: python run_all.py <screener|sniper|tracker> [args]")
+        print("  screener : 盘后 15:40 选股与池子构建")
+        print("  sniper   : 早盘 09:25 集合竞价决断排名")
+        print("  tracker  : 盘后 16:00 T+1 纸面交易结算 (可选指定 T 日日期: tracker YYYYMMDD)")
 

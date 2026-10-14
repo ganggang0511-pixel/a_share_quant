@@ -5,17 +5,31 @@ __pycache__/
 .venv/
 venv/
 env/
+build/
+dist/
+*.egg-info/
+
+# Tests & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
 
 # Logs & Runtime
 *.log
+logs/
 screener_cron.log
 sniper_cron.log
 api_server.log
 
-# Credentials & SSH Keys (严禁提交私钥)
+# Credentials & SSH Keys (严禁提交私钥与环境配置)
 *.key
 *.pem
+*.ppk
+id_rsa*
+id_ed25519*
 .env
+.env.*
+!.env.example
 
 # Data & Cache (交易日历缓存与运行时生成的数据)
 *.parquet
@@ -31,4 +45,3 @@ src/watch_pool_latest.csv
 .idea/
 .DS_Store
 Thumbs.db
-

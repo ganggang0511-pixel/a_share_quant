@@ -21,7 +21,6 @@ MIN_TURNOVER_PCT = cfg.get("MIN_TURNOVER_PCT", 3.5)
 MAX_TURNOVER_PCT = cfg.get("MAX_TURNOVER_PCT", 20.0)
 MAX_TICK_CANDIDATES = cfg.get("MAX_TICK_CANDIDATES", 40)
 TOP_N = cfg.get("TOP_N", 300)
-import os
 # 若在 Windows 上运行，避免多线程导致的 py_mini_racer 崩溃，强制单线程
 if os.name == "nt":
     MAX_WORKERS = 1
@@ -77,7 +76,17 @@ def _fetch_spot(target_count: int = 500) -> pd.DataFrame:
     try:
         return __import__("akshare").stock_zh_a_spot_em()
     except Exception:
-        return __import__("akshare").stock_zh_a_spot()
+        fallback_df = __import__("akshare").stock_zh_a_spot()
+        col_map = {
+            "code": "代码",
+            "name": "名称",
+            "trade": "最新价",
+            "settlement": "昨收",
+            "amount": "成交额",
+            "nmc": "流通市值",
+            "mktcap": "总市值"
+        }
+        return fallback_df.rename(columns=col_map)
 
 def limit_prices(pre_close, code, name):
     try:
@@ -235,8 +244,8 @@ def _calc_hist_sweep_threshold(code: str) -> tuple:
     try:
         from datetime import datetime as _dt, timedelta as _td
         import akshare as _ak
-        end_str   = (_dt.now() - _td(days=1)).strftime("%Y%m%d")
-        start_str = (_dt.now() - _td(days=10)).strftime("%Y%m%d")
+        end_str   = _dt.now().strftime("%Y%m%d")
+        start_str = (_dt.now() - _td(days=35)).strftime("%Y%m%d")
         df = _ak.stock_zh_a_hist(
             symbol=code, period="daily",
             start_date=start_str, end_date=end_str, adjust=""

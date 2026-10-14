@@ -32,12 +32,14 @@ def _fetch_calendar() -> pd.DataFrame:
     df.to_parquet(CALENDAR_PATH, index=False)
     return df
 
+import time
+
 def get_trade_calendar(force_refresh: bool = False) -> pd.DataFrame:
     """Return cached calendar DataFrame. Refresh if missing, older than 7 days, or force_refresh=True."""
     if force_refresh or not CALENDAR_PATH.exists():
         return _fetch_calendar()
-    # Refresh weekly
-    if (pd.Timestamp.now() - pd.to_datetime(os.path.getmtime(CALENDAR_PATH), unit="s")).days > 7:
+    # Refresh weekly (使用秒级时间戳，杜绝本地时区与 UTC 纪元相减的偏差)
+    if time.time() - os.path.getmtime(CALENDAR_PATH) > 7 * 86400:
         return _fetch_calendar()
     return pd.read_parquet(CALENDAR_PATH)
 
@@ -84,6 +86,10 @@ def get_prev_trading_day(date_str: str) -> str:
     """返回给定日期 (YYYYMMDD) 之前的上一个交易日。"""
     cal = get_trade_calendar()
     dates = sorted(set(cal["trade_date"].astype(str)))
+    # 若目标日期大于缓存最新日期，先刷新缓存，防止返回停滞在旧周期的日期
+    if dates and date_str > dates[-1]:
+        cal = get_trade_calendar(force_refresh=True)
+        dates = sorted(set(cal["trade_date"].astype(str)))
     for d in reversed(dates):
         if d < date_str:
             return d

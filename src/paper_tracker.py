@@ -74,21 +74,6 @@ def _get_next_trading_day(date_str: str) -> str:
     from utils.trading_calendar import get_next_trading_day
     return get_next_trading_day(date_str)
 
-def _get_open_price_next_day(symbol: str, trade_date: str) -> float:
-    """获取 T+1 开盘价（若当天涨停则顺延至下一个可买日）"""
-    try:
-        next_day = _get_next_trading_day(trade_date)
-        df = ak.stock_zh_a_minute(symbol=symbol, start_date=next_day, end_date=next_day)
-        if df.empty:
-            return 0.0
-        row = df[df["minute"] == "09:31"]
-        if not row.empty:
-            return float(row.iloc[0]["close"])
-        return float(df.iloc[0]["close"])
-    except Exception as e:
-        logger.warning("Open price fetch failed for %s on next day %s: %s", symbol, trade_date, e)
-        return 0.0
-
 def _get_prev_trading_day(date_str: str) -> str:
     """返回给定日期的上一个交易日（YYYYMMDD），避免周一 -1 = 周日的问题"""
     from utils.trading_calendar import get_prev_trading_day
@@ -256,25 +241,31 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
         if pre_t1 <= 0 or open_t1 <= 0:
             continue
 
-        # ---------- 涨跌停判定（T+1 日） ----------
+        # ---------- 涨跌停判定（T+1 日卖出侧） ----------
         limit_up_price, limit_down_price = _limit_prices(pre_t1, code, name)
         is_limit_up   = open_t1 >= limit_up_price   and abs(high_t1 - low_t1) < 0.01
         is_limit_down = open_t1 <= limit_down_price and abs(high_t1 - low_t1) < 0.01
 
-        if is_limit_up:
-            status = "T+1一字涨停无法卖出"
-            executable = False
-        elif is_limit_down:
+        if is_limit_down:
+            # 卖出一字跌停：买盘枯竭，实际无法卖出
             status = "T+1一字跌停无法卖出"
             executable = False
+            sell_price  = close_t1
+            raw_return  = (sell_price - buy_vwap) / buy_vwap
+            net_return  = raw_return - TOTAL_COST_RATE
+        elif is_limit_up:
+            # 卖出一字涨停：买一封单充沛，持仓多头随时可获利卖出成交
+            status = "可成交(一字涨停)"
+            executable = True
+            sell_price  = close_t1
+            raw_return  = (sell_price - buy_vwap) / buy_vwap
+            net_return  = raw_return - TOTAL_COST_RATE
         else:
             status = "可成交"
             executable = True
-
-        # ---------- 收益计算（以 T+1 收盘卖出为基准） ----------
-        sell_price  = close_t1 if executable else open_t1
-        raw_return  = (sell_price - buy_vwap) / buy_vwap
-        net_return  = raw_return - TOTAL_COST_RATE if executable else 0.0
+            sell_price  = close_t1
+            raw_return  = (sell_price - buy_vwap) / buy_vwap
+            net_return  = raw_return - TOTAL_COST_RATE
         open_return = (open_t1 - buy_vwap) / buy_vwap  # 开盘即卖
 
         max_gain = (high_t1 - buy_vwap) / buy_vwap
@@ -300,7 +291,7 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
             "扣费净收益率%":   round(net_return * 100, 2),
             "日内最大浮盈%":   round(max_gain * 100, 2),
             "日内最大浮亏%":   round(max_loss * 100, 2),
-            "胜负":            "盈利" if net_return > 0 else ("持平" if not executable else "亏损"),
+            "胜负":            "盈利" if net_return > 0 else ("亏损" if net_return < 0 else "持平"),
         })
 
     if not settlement_rows:
@@ -308,7 +299,7 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
         return pd.DataFrame()
 
     res_df = pd.DataFrame(settlement_rows)
-    exec_df   = res_df[res_df["可成交状态"] == "可成交"]
+    exec_df   = res_df[res_df["可成交状态"].str.startswith("可成交")]
     strong_df = exec_df[exec_df["竞价得分"] >= 75]
 
     total_exec      = len(exec_df)
@@ -320,7 +311,7 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
 
     print("\n" + "=" * 70)
     print(f"=== [{trade_date}→{exit_date}] 纸面交易 T+1 结算报告 ===")
-    print(f"=== (扣除双边佣金/印花税/滑点 {SLIPPAGE_BPS}bps) ===")
+    print(f"=== (扣除综合成本 {TOTAL_COST_RATE * 10000:.1f}bps: 佣金*2 {COMMISSION_BPS*2}bps + 印花税 {STAMP_TAX_BPS}bps + 滑点 {SLIPPAGE_BPS}bps) ===")
     print("=" * 70)
     print(f"总评估标的: {len(res_df)} 只 | 可成交标的: {total_exec} 只")
     print(f"全池平均净收益: {avg_net_ret:+.2f}% | 全池胜率: {win_rate:.1f}%")

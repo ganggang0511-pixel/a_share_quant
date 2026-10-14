@@ -13,6 +13,13 @@ import argparse
 import subprocess
 from pathlib import Path
 
+# 尝试加载本地 .env 文件
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 project_root = Path(__file__).resolve().parent
 csv_path = project_root / "src" / "watch_pool_latest.csv"
 
@@ -37,19 +44,21 @@ print("=====================================================")
 start_t = time.time()
 synced = False
 
-# 轮询等待文件生成，带超时限制
+# 轮询等待新文件生成（必须是在本次守护启动之后生成/更新的文件，防止误判昨日历史旧文件）
 while time.time() - start_t < args.timeout:
     if csv_path.exists() and csv_path.stat().st_size > 100:
-        synced = True
-        break
+        if csv_path.stat().st_mtime >= start_t:
+            synced = True
+            break
     time.sleep(5)
 
 if not synced:
-    print(f"\n[X] 等待超时 ({args.timeout}秒)，未检测到观察池生成，退出守护程序。")
+    print(f"\n[X] 等待超时 ({args.timeout}秒)，未检测到新版观察池生成，退出守护程序。")
     sys.exit(1)
 
-print("\n[√] 选股任务已就绪！最新观察池已落地。")
+print("\n[√] 选股任务已就绪！新版观察池已成功落地。")
 
+upload_success = True
 # 1. 自动同步到云端
 if key_path.exists() and oracle_host:
     print(f"[1/2] 正在自动同步 watch_pool_latest.csv 到云服务器 ({oracle_host})...")
@@ -65,19 +74,24 @@ if key_path.exists() and oracle_host:
         if result.returncode == 0:
             print("[√] 云端数据同步成功！次日 09:25 云端服务可直接无缝决断。")
         else:
+            upload_success = False
             print(f"[!] SCP 传输返回非 0 状态: {result.stderr.strip()}")
     except Exception as e:
+        upload_success = False
         print(f"[!] 同步异常: {e}")
 else:
     print("[!] 未找到有效私钥或未配置云端地址，跳过远程同步。")
 
-# 2. 只有在明确传入 --shutdown 时才触发关机
+# 2. 只有在明确传入 --shutdown 且无传输失败时才触发关机
 if args.shutdown:
-    print("\n[2/2] 已显式指定 --shutdown，正在计划关闭计算机 (60秒倒计时)...")
-    print("提示：若需取消关机，可在系统命令行输入: shutdown /a")
-    if sys.platform == "win32":
-        os.system("shutdown /s /t 60")
+    if not upload_success:
+        print("\n[警告] 云端同步发生错误，为便于排查问题，取消自动关机计划！")
     else:
-        os.system("shutdown -h +1")
+        print("\n[2/2] 已显式指定 --shutdown 且数据同步成功，计划关闭计算机 (60秒倒计时)...")
+        print("提示：若需取消关机，可在系统命令行输入: shutdown /a")
+        if sys.platform == "win32":
+            os.system("shutdown /s /t 60")
+        else:
+            os.system("shutdown -h +1")
 else:
     print("\n[2/2] 默认模式：保持系统开机运行。")

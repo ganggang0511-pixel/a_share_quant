@@ -93,7 +93,14 @@ async def rate_limit_middleware(request: Request, call_next):
     return await call_next(request)
 
 
-# ---------- 安全鉴权依赖 ----------
+import secrets
+import re
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -106,7 +113,7 @@ def verify_api_auth(
         return True
 
     token = api_key or (bearer.credentials if bearer else None)
-    if token != API_SECRET_KEY:
+    if not token or not secrets.compare_digest(token, API_SECRET_KEY):
         raise HTTPException(
             status_code=401,
             detail="Unauthorized: Invalid or missing API Key. Please provide via 'X-API-Key' header or 'Authorization: Bearer <token>'."
@@ -174,6 +181,8 @@ def api_snipe(pool_date: Optional[str] = Query(None, description="指定历史�
     """
     target_pool = None
     if pool_date:
+        if not re.match(r"^\d{8}$", pool_date):
+            raise HTTPException(status_code=400, detail="pool_date 格式无效，必须为 8 位数字 (如 20261012)")
         history_path = project_root / "src" / "data" / "pool" / f"watch_pool_{pool_date}.csv"
         if not history_path.exists():
             raise HTTPException(status_code=404, detail=f"未找到日期为 {pool_date} 的历史股票池")
@@ -242,12 +251,14 @@ def list_history_pools():
 
 @app.get("/api/pool/history/{pool_date}", summary="获取指定日期的历史股票池", dependencies=[Depends(verify_api_auth)])
 def get_history_pool(pool_date: str):
+    if not re.match(r"^\d{8}$", pool_date):
+        raise HTTPException(status_code=400, detail="pool_date 格式无效，必须为 8 位数字 (如 20261012)")
     file_path = project_root / "src" / "data" / "pool" / f"watch_pool_{pool_date}.csv"
     if not file_path.exists():
         raise HTTPException(status_code=404, detail=f"未找到日期 {pool_date} 的股票池")
     
     df = pd.read_csv(file_path)
-    df = df.where(pd.notnull(df), None)
+    df = df.where(df.notna(), None)
     return {
         "date": pool_date,
         "count": len(df),
@@ -269,16 +280,17 @@ def _background_screen_task():
 @app.post("/api/screen", summary="触发盘后选股任务 (异步后台，需鉴权)", dependencies=[Depends(verify_api_auth)])
 def trigger_screening(background_tasks: BackgroundTasks):
     global _screener_state
-    if _screener_state["is_running"]:
-        return {
-            "status": "already_running",
-            "message": "当前已有选股任务正在运行中，请勿重复触发"
-        }
-    
-    _screener_state["is_running"] = True
-    _screener_state["last_run_time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    _screener_state["last_status"] = "running"
-    _screener_state["message"] = "盘后选股任务已在后台启动"
+    with _screener_lock:
+        if _screener_state["is_running"]:
+            return {
+                "status": "already_running",
+                "message": "当前已有选股任务正在运行中，请勿重复触发"
+            }
+        
+        _screener_state["is_running"] = True
+        _screener_state["last_run_time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        _screener_state["last_status"] = "running"
+        _screener_state["message"] = "盘后选股任务已在后台启动"
 
     background_tasks.add_task(_background_screen_task)
 

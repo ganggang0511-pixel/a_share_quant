@@ -1,14 +1,16 @@
 # requirements.txt
 akshare>=1.5.0
 pandas>=2.2.0
+pyarrow>=14.0.0
 numpy>=1.26.0
 requests>=2.31.0
 tenacity>=8.2.0
 pyyaml>=6.0.1
 loguru>=0.7.0
-# optional for testing
+python-dotenv>=1.0.0
+# testing
 pytest>=8.0.0
-# optional for packaging
+# packaging
 setuptools>=68.0.0
 # web & agent microservice
 fastapi>=0.110.0

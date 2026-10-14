@@ -8,6 +8,13 @@ import sys
 import subprocess
 from pathlib import Path
 
+# 尝试加载本地 .env 文件
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 project_root = Path(__file__).resolve().parent
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
@@ -40,10 +47,18 @@ if csv_path.exists() and key_path.exists() and oracle_host:
         str(csv_path),
         f"{oracle_user}@{oracle_host}:~/a_share_quant/src/watch_pool_latest.csv"
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode == 0:
-        print(f"[√] 同步成功！云端 ({oracle_host}) 已更新为最新观察池。")
-    else:
-        print(f"[X] 上传失败: {res.stderr}")
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        if res.returncode == 0:
+            print(f"[√] 同步成功！云端 ({oracle_host}) 已更新为最新观察池。")
+        else:
+            print(f"[X] 上传失败: {res.stderr}")
+            sys.exit(1)
+    except subprocess.TimeoutExpired:
+        print("[X] 上传超时 (30秒)")
+        sys.exit(1)
+    except Exception as e:
+        print(f"[X] 上传发生异常: {e}")
+        sys.exit(1)
 else:
     print(f"[!] 跳过远程同步: csv_exists={csv_path.exists()}, key_exists={key_path.exists()}, host={oracle_host}")

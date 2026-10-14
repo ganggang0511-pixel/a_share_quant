@@ -25,6 +25,7 @@ def get_realtime_tx_quotes(symbols):
     query_str = ",".join(symbols)
     url = f"http://qt.gtimg.cn/q={query_str}"
     resp = requests.get(url, timeout=3)
+    resp.encoding = "gbk"
     resp.raise_for_status()
     quotes = {}
     for line in resp.text.strip().split(";"):
@@ -142,8 +143,10 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
         if avg_amount_wan <= 0:
             # fallback：实时取历史均额
             try:
-                end_str   = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
-                start_str = (datetime.now() - timedelta(days=10)).strftime("%Y%m%d")
+                from utils.trading_calendar import get_prev_trading_day
+                today_s = datetime.now().strftime("%Y%m%d")
+                end_str = get_prev_trading_day(today_s)
+                start_str = (datetime.now() - timedelta(days=15)).strftime("%Y%m%d")
                 df_hist = ak.stock_zh_a_hist(symbol=code, period="daily",
                                              start_date=start_str, end_date=end_str, adjust="")
                 if not df_hist.empty:
