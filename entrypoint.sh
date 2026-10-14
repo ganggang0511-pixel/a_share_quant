@@ -27,6 +27,8 @@ TZ=Asia/Shanghai
 40 15 * * 1-5 root . /app/cron_env.sh && cd /app && python run_all.py screener >> /app/logs/screener_cron.log 2>&1
 # 16:00 T+1 纸面交易结算
 00 16 * * 1-5 root . /app/cron_env.sh && cd /app && python run_all.py tracker >> /app/logs/tracker_cron.log 2>&1
+# 16:20 原始分钟线存档（新浪只保留约 8 个交易日，必须每天存）
+20 16 * * 1-5 root . /app/cron_env.sh && cd /app && python run_all.py archive >> /app/logs/archive_cron.log 2>&1
 EOF
 
 chmod 0644 "$CRON_FILE"
@@ -36,6 +38,8 @@ service cron start || cron
 
 echo "[√] Docker 内部 Crontab 定时任务已启动 (09:24 竞价狙击 & 15:40 选股 & 16:00 T+1结算)"
 
-# 启动 FastAPI 微服务 (支持通过环境变量动态配置端口)
+if [ -z "${API_SECRET_KEY}" ]; then echo "[!] 未设置 API_SECRET_KEY：网页面板 /panel 的执行接口会被禁用，请在 .env 中设置"; fi
+
+# 启动 FastAPI 微服务（含网页面板 /panel） (支持通过环境变量动态配置端口)
 APP_PORT="${API_PORT:-8000}"
 exec uvicorn api_server:app --host 0.0.0.0 --port "$APP_PORT"

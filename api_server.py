@@ -27,7 +27,12 @@ from src.watch_pool_builder import main as run_screener_core
 from src.stock_analyzer import StockAdvancedAnalyzer
 from src.paper_tracker import evaluate_day_settlement
 
-# 安全密钥配置 (从环境变量或 .env 读取)
+# 安全密钥配置 (从环境变量或 .env 读取；必须先 load_dotenv 再读取，否则非 Docker 部署时 .env 里的密钥不生效)
+try:
+    from dotenv import load_dotenv
+    load_dotenv(project_root / ".env")
+except ImportError:
+    pass
 API_SECRET_KEY = os.environ.get("API_SECRET_KEY", "").strip()
 
 app = FastAPI(
@@ -61,7 +66,7 @@ _ip_log_lock = threading.Lock()
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
     # 放行文档及健康检查接口
-    if request.url.path in ["/", "/docs", "/openapi.json", "/redoc"]:
+    if request.url.path in ["/", "/docs", "/openapi.json", "/redoc", "/readyz", "/panel"] or request.url.path.startswith("/api/panel/"):
         return await call_next(request)
 
     client_ip = request.client.host if request.client else "unknown"
@@ -95,12 +100,6 @@ async def rate_limit_middleware(request: Request, call_next):
 
 import secrets
 import re
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-except ImportError:
-    pass
-
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -129,6 +128,18 @@ _screener_state = {
     "last_status": "idle",
     "message": "服务就绪"
 }
+
+# ---------- 网页操作面板 (/panel) ----------
+from fastapi import Response
+from src.web_panel import build_panel_router
+
+app.include_router(build_panel_router(project_root, verify_api_auth, lambda: bool(API_SECRET_KEY)))
+
+
+@app.get("/readyz", include_in_schema=False)
+def readyz():
+    return Response(status_code=204)
+
 
 # ---------- Pydantic 响应模型 ----------
 class SnipeResultItem(BaseModel):
@@ -168,6 +179,7 @@ def root():
             "GET /api/stock/{code}": "实时分析单只股票的日内订单流与 POC 筹码密集峰",
             "GET /api/trade/ledger": "查看历史向前纸面交易结算账本（真实扣除手续费与滑点）",
         },
+        "panel_url": "/panel",
         "docs_url": "/docs"
     }
 

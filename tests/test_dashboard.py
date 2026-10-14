@@ -1,0 +1,125 @@
+"""看板统计 + 原始数据存档（离线，网络层全部 mock）。"""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+FIX = Path(__file__).resolve().parent / "fixtures"
+
+# (竞价得分, 扣费净收益率%)；None 表示跳过/未成交
+DAYS = {
+    "20261012": [(100, 2.0), (75, 1.0), (35, -1.0), (35, -2.0), (60, 0.5), (75, None)],
+    "20261013": [(100, 3.0), (75, -0.5), (35, -1.5), (35, -0.5), (60, 1.0), (75, 2.0)],
+}
+NEXT = {"20261012": "20261013", "20261013": "20261014"}
+
+
+def _write_fixture(tmp: Path):
+    rows, sniper = [], {}
+    for d, items in DAYS.items():
+        for i, (score, ret) in enumerate(items):
+            code = f"30000{i}"
+            rows.append({"交易日期": d, "卖出日期": NEXT[d], "代码": code, "名称": f"S{i}", "竞价得分": score,
+                         "可成交状态": "可成交" if ret is not None else "跳过:买入价缺失",
+                         "扣费净收益率%": ret, "交易成本(bps)": 25.0})
+            # 竞价高开% 与收益同序 → 该因子 IC 应为 1
+            sniper.setdefault(d, []).append({"代码": code, "名称": f"S{i}", "竞价得分": score,
+                                             "竞价高开%": ret if ret is not None else 0.0, "数据有效": True})
+    pd.DataFrame(rows).to_csv(tmp / "ledger.csv", index=False, encoding="utf-8-sig")
+    for d, s in sniper.items():
+        pd.DataFrame(s).to_csv(tmp / f"sniper_result_x_exec_{d}.csv", index=False, encoding="utf-8-sig")
+    # 一天竞价快照无效 → 应出现告警
+    pd.DataFrame([{"代码": "300009", "竞价得分": 0, "数据有效": False}]).to_csv(
+        tmp / "sniper_result_x_exec_20261014.csv", index=False, encoding="utf-8-sig")
+
+
+class TestDashboard(unittest.TestCase):
+    def setUp(self):
+        from src import dashboard as db
+        self.db = db
+        self.tmp = Path(tempfile.mkdtemp())
+        _write_fixture(self.tmp)
+        self.df = db.load_ledger(self.tmp / "ledger.csv")
+
+    def test_daily_stats(self):
+        d = self.db.daily_stats(self.df).set_index("T日")
+        self.assertEqual(d.loc["20261012", "可成交"], 5)
+        self.assertEqual(d.loc["20261012", "跳过/未成交"], 1)
+        self.assertAlmostEqual(d.loc["20261012", "胜率%"], 60.0)
+        self.assertAlmostEqual(d.loc["20261012", "平均净收益%"], 0.1, places=2)
+        self.assertAlmostEqual(d.loc["20261012", "强信号平均净收益%"], 1.5, places=2)
+        self.assertAlmostEqual(d.loc["20261013", "累计%"], 0.68, places=2)
+
+    def test_benchmark_excess(self):
+        d = self.db.daily_stats(self.df, {"20261012": 0.6}).set_index("T日")
+        self.assertAlmostEqual(d.loc["20261012", "超额%"], -0.5, places=2)
+        self.assertTrue(pd.isna(d.loc["20261013", "超额%"]))
+
+    def test_buckets(self):
+        b = self.db.bucket_stats(self.df).set_index("得分分档")
+        self.assertEqual(b.loc["35–59", "笔数"], 4)
+        self.assertAlmostEqual(b.loc["35–59", "平均净收益%"], -1.25, places=2)
+        self.assertIn("样本仅 2 个交易日", self.db.bucket_verdict(b.reset_index(), 2))
+
+    def test_factor_ic(self):
+        sn = self.db.load_sniper(self.tmp)
+        ic = self.db.factor_ic(self.df, sn).set_index("因子")
+        self.assertEqual(ic.loc["竞价高开%", "有效天数"], 2)
+        self.assertAlmostEqual(ic.loc["竞价高开%", "平均IC"], 1.0, places=3)
+
+    def test_build_html_offline(self):
+        out = self.db.build_dashboard(with_benchmark=False, ledger_path=self.tmp / "ledger.csv",
+                                      trade_dir=self.tmp, out_path=self.tmp / "dash.html")
+        text = out.read_text(encoding="utf-8")
+        for s in ("每日明细", "样本仅 2 个交易日", "20261014：竞价快照有效率不足", "<svg"):
+            self.assertIn(s, text)
+        self.assertTrue((self.tmp / "daily_stats.csv").exists())
+
+    def test_empty_ledger(self):
+        out = self.db.build_dashboard(with_benchmark=False, ledger_path=self.tmp / "nope.csv",
+                                      trade_dir=self.tmp / "nope", out_path=self.tmp / "e.html")
+        self.assertIn("暂无数据", out.read_text(encoding="utf-8"))
+
+
+class TestRawArchive(unittest.TestCase):
+    def setUp(self):
+        from src import raw_archive as ra, paper_tracker as pt
+        self.ra, self.pt = ra, pt
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def test_minute_archive_filters_date_and_dedupes(self):
+        raw = pd.read_csv(FIX / "sina_minute_sz000001.csv")
+        with patch.object(self.pt, "_fetch_minute_raw", return_value=raw):
+            s1 = self.ra.archive_minute_bars(["20261013"], symbols=["000001"], raw_dir=self.tmp, pause=0)
+            s2 = self.ra.archive_minute_bars(["20261013"], symbols=["000001"], raw_dir=self.tmp, pause=0)
+        self.assertGreater(s1["20261013"]["rows"], 200)
+        self.assertEqual(s1["20261013"]["rows"], s2["20261013"]["rows"])  # 重跑不重复
+        df = pd.read_csv(s1["20261013"]["path"], dtype=str)
+        self.assertEqual(set(df["symbol"]), {"sz000001"})
+        self.assertTrue(df["day"].str.startswith("2026-10-13").all())
+
+    def test_minute_archive_records_missing(self):
+        with patch.object(self.pt, "_fetch_minute_raw", side_effect=RuntimeError("boom")):
+            s = self.ra.archive_minute_bars(["20261013"], symbols=["600519"], raw_dir=self.tmp, pause=0)
+        self.assertEqual(s["20261013"]["missing"], ["sh600519"])
+        self.assertIsNone(s["20261013"]["path"])
+
+    def test_auction_snapshot_roundtrip(self):
+        attempts = [{"fetched_at": "2026-10-14T09:25:03", "raw_text": 'v_sz000001="51~平安银行~000001"'}]
+        p = self.ra.archive_auction_snapshot("20261014", attempts, {"sz000001": {"open_price": 11.8}},
+                                             {"valid": True}, raw_dir=self.tmp)
+        p2 = self.ra.archive_auction_snapshot("20261014", attempts, {}, raw_dir=self.tmp)
+        self.assertNotEqual(p, p2)  # 同日重跑不覆盖
+        d = self.ra.load_auction_snapshot(p)
+        self.assertEqual(d["attempts"][0]["raw_text"], attempts[0]["raw_text"])
+        self.assertEqual(d["parsed"]["sz000001"]["open_price"], 11.8)
+
+
+if __name__ == "__main__":
+    unittest.main()

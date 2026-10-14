@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A股量化 · 操作面板</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--line:#e5e7eb;--text:#1f2937;--muted:#6b7280;--pri:#2563eb;--red:#dc2626;--green:#16a34a}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text)}
+header{background:#111827;color:#fff;padding:12px 20px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+header h1{font-size:17px;margin:0}
+header .sub{color:#9ca3af;font-size:12px}
+.keybox{margin-left:auto;display:flex;gap:6px;align-items:center}
+.keybox input{width:240px}
+nav{display:flex;gap:2px;padding:0 20px;background:#fff;border-bottom:1px solid var(--line);overflow-x:auto}
+nav button{border:0;background:none;padding:12px 14px;cursor:pointer;color:var(--muted);border-bottom:2px solid transparent;font-size:14px;white-space:nowrap}
+nav button.active{color:var(--pri);border-color:var(--pri);font-weight:600}
+main{padding:16px 20px;max-width:1440px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:14px}
+.card h2{font-size:15px;margin:0 0 10px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+.stat .k{color:var(--muted);font-size:12px}
+.stat .v{font-size:15px;font-weight:600;margin-top:2px;word-break:break-all}
+.stat .s{color:var(--muted);font-size:12px}
+input,select{border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:13px;background:#fff;color:var(--text)}
+.btn{border:1px solid var(--pri);background:var(--pri);color:#fff;border-radius:6px;padding:6px 14px;cursor:pointer;font-size:13px;white-space:nowrap}
+.btn.ghost{background:#fff;color:var(--pri)}
+.btn.danger{background:var(--red);border-color:var(--red)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.task{border:1px solid var(--line);border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.task .t{font-weight:600}
+.task .d{color:var(--muted);font-size:12px;flex:1}
+.task .row{display:flex;gap:6px}
+.task .row input{flex:1;min-width:0}
+pre.log{background:#0b1020;color:#d1d5db;border-radius:8px;padding:12px;height:440px;overflow:auto;margin:0;font:12px/1.55 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+.badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;background:#e5e7eb;color:#374151;white-space:nowrap}
+.badge.running{background:#dbeafe;color:#1d4ed8}.badge.success{background:#dcfce7;color:#15803d}.badge.failed,.badge.stopped{background:#fee2e2;color:#b91c1c}
+.warn{background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:8px;padding:10px 12px;margin-bottom:14px}
+.warn.err{background:#fef2f2;border-color:#fecaca;color:#991b1b}
+table{border-collapse:collapse;width:100%;font-size:12.5px}
+th,td{border-bottom:1px solid var(--line);padding:5px 8px;white-space:nowrap;text-align:left}
+th{position:sticky;top:0;background:#f9fafb;cursor:pointer;user-select:none;z-index:1}
+td.num{text-align:right;font-variant-numeric:tabular-nums}
+.pos{color:var(--red)}.neg{color:var(--green)}
+.tablewrap{max-height:70vh;overflow:auto;border:1px solid var(--line);border-radius:8px}
+.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.muted{color:var(--muted)}
+.joblist{list-style:none;padding:0;margin:0;max-height:440px;overflow:auto}
+.joblist li{padding:7px 8px;border-bottom:1px solid var(--line);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12.5px}
+.joblist li:hover,.joblist li.sel{background:#f3f4f6}
+.two{display:grid;grid-template-columns:2fr 1fr;gap:14px}
+iframe{width:100%;height:80vh;border:1px solid var(--line);border-radius:8px;background:#fff}
+.hidden{display:none!important}
+.help h2{margin-top:16px}.help h2:first-child{margin-top:0}
+.help code{background:#f3f4f6;padding:1px 6px;border-radius:4px}
+@media(max-width:900px){.two{grid-template-columns:1fr}.keybox{margin-left:0;width:100%}.keybox input{flex:1;width:auto}main{padding:12px}}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>A股量化 · 操作面板</h1>
+    <div class="sub">手动执行选股、竞价打分、结算、存档、看板，实时看日志，查看数据。仅用于纸面交易跟踪，不构成投资建议。</div>
+  </div>
+  <div class="keybox">
+    <input id="key" type="password" placeholder="API Key（服务器 .env 里的 API_SECRET_KEY）" autocomplete="current-password">
+    <button class="btn" id="saveKey">连接</button>
+  </div>
+</header>
+<nav id="tabs">
+  <button data-tab="run" class="active">执行</button>
+  <button data-tab="data">数据</button>
+  <button data-tab="dash">看板</button>
+  <button data-tab="logs">定时日志</button>
+  <button data-tab="help">说明</button>
+</nav>
+<main>
+  <div id="msg" class="warn hidden"></div>
+
+  <section id="tab-run">
+    <div class="card"><h2>状态</h2><div class="grid" id="stats"><div class="muted">输入 API Key 后显示</div></div></div>
+    <div id="otherRuns" class="warn hidden"></div>
+    <div class="card">
+      <h2>执行任务 <span class="muted" style="font-weight:400;font-size:12px">· 平时都由定时任务自动跑，这里用来补跑或测试。同一时间只能跑一个。</span></h2>
+      <div class="grid" id="tasks"></div>
+    </div>
+    <div class="two">
+      <div class="card">
+        <div class="toolbar">
+          <h2 style="margin:0">执行日志</h2>
+          <span id="jobTitle" class="muted"></span><span id="jobBadge"></span>
+          <span style="flex:1"></span>
+          <label class="muted"><input type="checkbox" id="follow" checked> 自动滚动</label>
+          <button class="btn danger hidden" id="stopBtn">停止</button>
+        </div>
+        <pre class="log" id="log">点上面任意任务的「执行」，日志会实时显示在这里。关掉网页任务也会继续跑，回来点右侧记录可以接着看。</pre>
+      </div>
+      <div class="card"><h2>执行记录</h2><ul class="joblist" id="jobs"></ul></div>
+    </div>
+  </section>
+
+  <section id="tab-data" class="hidden">
+    <div class="card">
+      <div class="toolbar">
+        <select id="kind"></select>
+        <select id="file" style="max-width:420px"></select>
+        <input id="filter" placeholder="筛选：代码 / 名称 / 任意内容">
+        <button class="btn ghost" id="reloadTable">刷新</button>
+        <button class="btn ghost" id="dl">下载 CSV</button>
+        <span class="muted" id="tinfo"></span>
+      </div>
+      <div class="tablewrap" id="table"><p class="muted" style="padding:12px">加载中…</p></div>
+      <div class="muted" style="font-size:12px;margin-top:8px">点表头排序。收益、涨跌类数字红涨绿跌。</div>
+    </div>
+  </section>
+
+  <section id="tab-dash" class="hidden">
+    <div class="toolbar">
+      <button class="btn ghost" id="dashReload">重新加载</button>
+      <span class="muted" id="dashInfo"></span>
+    </div>
+    <iframe id="dash" title="跟踪看板"></iframe>
+  </section>
+
+  <section id="tab-logs" class="hidden">
+    <div class="card">
+      <div class="toolbar">
+        <select id="logname" style="max-width:420px"></select>
+        <select id="loglines"><option value="200">最后 200 行</option><option value="500" selected>最后 500 行</option><option value="2000">最后 2000 行</option></select>
+        <button class="btn ghost" id="logReload">刷新</button>
+        <span class="muted" id="loginfo"></span>
+      </div>
+      <pre class="log" id="cronlog" style="height:70vh"></pre>
+    </div>
+  </section>
+
+  <section id="tab-help" class="hidden">
+    <div class="card help">
+      <h2>这是什么</h2>
+      <p>A 股集合竞价策略的纸面交易跟踪系统。每天的任务都由定时任务自动执行；这个页面用来手动补跑、查看结果和日志。</p>
+      <h2>每个交易日的流程</h2>
+      <table style="width:auto">
+        <tr><th>时间</th><th>任务</th><th>产出</th></tr>
+        <tr><td>09:24</td><td>09:25 竞价打分</td><td>竞价打分结果，同时存档竞价快照原文</td></tr>
+        <tr><td>15:40</td><td>盘后选股</td><td>下一交易日的观察池</td></tr>
+        <tr><td>16:00</td><td>T+1 结算</td><td>纸面账本新增一天，并刷新看板</td></tr>
+        <tr><td>16:20</td><td>原始数据存档</td><td>分钟线存档</td></tr>
+      </table>
+      <h2>什么时候需要手动点</h2>
+      <ul>
+        <li>某天定时任务失败了（到「定时日志」看）：补跑对应任务。结算可以填 T 日日期。</li>
+        <li>服务器停了几天：先执行「原始数据存档」并填 <code>backfill</code>，再逐日补结算。</li>
+        <li>「09:25 竞价打分」只有在 09:25–09:30 之间跑才有效，其它时间跑只能用来测试。</li>
+      </ul>
+      <h2>怎么访问</h2>
+      <p>面板只监听服务器本机 <code>127.0.0.1:8000</code>，不对公网开放。在自己电脑的终端执行：<br>
+      <code>ssh -L 8000:127.0.0.1:8000 -i 你的私钥 -p SSH端口 用户名@服务器</code><br>
+      保持这个窗口不关，浏览器打开 <code>http://127.0.0.1:8000/panel</code>，再输入 .env 里的 <code>API_SECRET_KEY</code>。</p>
+      <h2>注意</h2>
+      <ul>
+        <li>同一时间只能跑一个任务。定时任务在跑时，手动执行会被拒绝，避免账本被重复写入。</li>
+        <li>看板满 30 个交易日之前，胜率和收益都不能说明策略有效。</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const $$ = s => document.querySelectorAll(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let KEY = localStorage.getItem('asq_key') || '';
+$('#key').value = KEY;
+
+function note(t, isErr){ const m = $('#msg'); if(!t){ m.classList.add('hidden'); return; } m.innerHTML = t; m.className = 'warn' + (isErr ? ' err' : ''); }
+
+async function api(path, opts = {}){
+  const r = await fetch(path, {...opts, headers: {...(opts.headers || {}), 'X-API-Key': KEY}});
+  if(!r.ok){
+    let d = r.statusText;
+    try { const j = await r.json(); d = j.detail || d; } catch(e) {}
+    if(r.status === 401) note('API Key 不对，请在右上角重新输入。', true);
+    else if(r.status === 503) note(esc(d), true);
+    else if(r.status === 429) note('请求太频繁，稍等一分钟。', true);
+    const e = new Error(typeof d === 'string' ? d : JSON.stringify(d)); e.status = r.status; throw e;
+  }
+  return r;
+}
+const J = async (p, o) => (await api(p, o)).json();
+
+// ---------- tabs ----------
+let TAB = 'run';
+$$('#tabs button').forEach(b => b.onclick = () => {
+  TAB = b.dataset.tab;
+  $$('#tabs button').forEach(x => x.classList.toggle('active', x === b));
+  $$('main > section').forEach(s => s.classList.toggle('hidden', s.id !== 'tab-' + TAB));
+  if(!KEY) return;
+  if(TAB === 'run') refresh();
+  if(TAB === 'data') loadKinds();
+  if(TAB === 'dash') loadDash();
+  if(TAB === 'logs') loadLogList();
+});
+
+// ---------- run ----------
+const ST = {running:'运行中', success:'成功', failed:'失败', stopped:'已停止', unknown:'未知（服务重启过）'};
+const badge = (s, code) => `<span class="badge ${esc(s)}">${ST[s] || esc(s)}${code != null && (s === 'failed' || s === 'stopped') ? ' · 退出码 ' + code : ''}</span>`;
+let COMMANDS = [], currentJob = null, logOffset = 0, pollTimer = null;
+
+async function refresh(){
+  let o; try { o = await J('/api/panel/overview'); } catch(e) { return; }
+  if($('#msg').classList.contains('err')) note('');
+  if(!COMMANDS.length){ COMMANDS = o.commands; renderTasks(); }
+  $('#stats').innerHTML = o.cards.map(c => `<div class="stat"><div class="k">${esc(c.k)}</div><div class="v">${esc(c.v)}</div><div class="s">${esc(c.s)}</div></div>`).join('');
+  const busy = !!o.running || o.other_runs.length > 0;
+  $$('.task .btn').forEach(b => b.disabled = busy);
+  const w = $('#otherRuns');
+  if(o.other_runs.length){ w.classList.remove('hidden'); w.textContent = '检测到定时任务正在运行：' + o.other_runs.map(r => r.cmd).join('；') + '。等它结束再手动执行，避免账本重复写入。'; }
+  else w.classList.add('hidden');
+  renderJobs(o.jobs);
+  if(o.running && !currentJob) openJob(o.running);
+}
+
+function renderTasks(){
+  $('#tasks').innerHTML = COMMANDS.map(c => `
+    <div class="task">
+      <div class="t">${esc(c.label)} <span class="muted" style="font-weight:400;font-size:12px">${esc(c.schedule)}</span></div>
+      <div class="d">${esc(c.desc)}</div>
+      <div class="row">${c.arg ? `<input id="arg-${c.cmd}" placeholder="${esc(c.arg_hint)}">` : '<span style="flex:1"></span>'}<button class="btn" data-cmd="${c.cmd}">执行</button></div>
+    </div>`).join('');
+  $$('.task .btn').forEach(b => b.onclick = () => runCmd(b.dataset.cmd));
+}
+
+async function runCmd(cmd){
+  const c = COMMANDS.find(x => x.cmd === cmd);
+  const a = $('#arg-' + cmd); const arg = a ? a.value.trim() : '';
+  if(!confirm(`执行「${c.label}」${arg ? '（参数 ' + arg + '）' : ''}？${c.warn ? '\n\n' + c.warn : ''}`)) return;
+  try {
+    const j = await J('/api/panel/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({cmd, arg: arg || null})});
+    openJob(j.id); refresh();
+  } catch(e) { alert('没能启动：' + e.message); }
+}
+
+function openJob(id){
+  currentJob = id; logOffset = 0; clearTimeout(pollTimer);
+  $('#log').textContent = ''; $('#jobTitle').textContent = id; $('#jobBadge').innerHTML = '';
+  $$('#jobs li').forEach(li => li.classList.toggle('sel', li.dataset.id === id));
+  pollLog();
+}
+
+async function pollLog(){
+  const id = currentJob; if(!id) return;
+  let j;
+  try { j = await J(`/api/panel/jobs/${id}/log?offset=${logOffset}`); }
+  catch(e) { if(id === currentJob) pollTimer = setTimeout(pollLog, 4000); return; }
+  if(id !== currentJob) return;
+  const pre = $('#log');
+  if(j.text){
+    pre.textContent += j.text;
+    if(pre.textContent.length > 600000) pre.textContent = '…（前面的日志已省略）\n' + pre.textContent.slice(-500000);
+    if($('#follow').checked) pre.scrollTop = pre.scrollHeight;
+  }
+  logOffset = j.offset;
+  $('#jobBadge').innerHTML = badge(j.status, j.exit_code);
+  $('#stopBtn').classList.toggle('hidden', j.status !== 'running');
+  if(j.more) pollTimer = setTimeout(pollLog, 300);
+  else if(j.status === 'running') pollTimer = setTimeout(pollLog, 1500);
+  else refresh();
+}
+
+function renderJobs(js){
+  $('#jobs').innerHTML = js.length ? js.map(j => `
+    <li data-id="${esc(j.id)}" class="${j.id === currentJob ? 'sel' : ''}">
+      <span>${esc(j.label || j.id)}${j.arg ? ' <span class="muted">' + esc(j.arg) + '</span>' : ''}<br><span class="muted">${esc(j.started || '')}${j.duration ? ' · ' + esc(j.duration) : ''}</span></span>
+      ${badge(j.status, j.exit_code)}
+    </li>`).join('') : '<li class="muted" style="cursor:default">还没有执行记录</li>';
+  $$('#jobs li[data-id]').forEach(li => li.onclick = () => openJob(li.dataset.id));
+}
+
+$('#stopBtn').onclick = async () => {
+  if(!currentJob || !confirm('确定停止这个任务？')) return;
+  try { await J(`/api/panel/jobs/${currentJob}/stop`, {method:'POST'}); } catch(e) { alert(e.message); }
+};
+
+// ---------- data ----------
+let KINDS = [], TABLE = null, sortCol = null, sortAsc = false;
+async function loadKinds(){
+  let r; try { r = await J('/api/panel/files'); } catch(e) { return; }
+  const prevK = $('#kind').value, prevF = $('#file').value;
+  KINDS = r.kinds;
+  $('#kind').innerHTML = KINDS.map((k, i) => `<option value="${i}">${esc(k.label)}（${k.files.length}）</option>`).join('');
+  if(prevK && KINDS[prevK]) $('#kind').value = prevK;
+  else { const i = KINDS.findIndex(k => k.files.length); $('#kind').value = String(Math.max(i, 0)); }
+  fillFiles(prevF);
+}
+function fillFiles(prev){
+  const k = KINDS[$('#kind').value];
+  $('#file').innerHTML = k.files.length ? k.files.map(f => `<option value="${esc(f.path)}">${esc(f.name)} · ${esc(f.mtime)}</option>`).join('') : '<option value="">（暂无文件）</option>';
+  if(prev && k.files.some(f => f.path === prev)) $('#file').value = prev;
+  loadTable();
+}
+$('#kind').onchange = () => fillFiles();
+$('#file').onchange = loadTable;
+$('#filter').oninput = renderTable;
+$('#reloadTable').onclick = loadKinds;
+
+async function loadTable(){
+  const p = $('#file').value;
+  if(!p){ TABLE = null; $('#table').innerHTML = '<p class="muted" style="padding:12px">暂无数据</p>'; $('#tinfo').textContent = ''; return; }
+  try { TABLE = await J('/api/panel/table?path=' + encodeURIComponent(p)); }
+  catch(e) { TABLE = null; $('#table').innerHTML = `<p class="muted" style="padding:12px">${esc(e.message)}</p>`; return; }
+  sortCol = null; renderTable();
+}
+function fmt(v){
+  if(Number.isInteger(v)) return String(v);
+  let s = v.toFixed(Math.abs(v) < 1 ? 4 : 2);
+  if(s.includes('.')) s = s.replace(/0+$/, '').replace(/\.$/, '');
+  return s;
+}
+function renderTable(){
+  if(!TABLE) return;
+  const q = $('#filter').value.trim().toLowerCase();
+  let rows = TABLE.rows;
+  if(q) rows = rows.filter(r => r.some(v => String(v ?? '').toLowerCase().includes(q)));
+  if(sortCol != null){
+    rows = [...rows].sort((a, b) => {
+      const x = a[sortCol], y = b[sortCol];
+      if(x == null) return 1; if(y == null) return -1;
+      return (x > y ? 1 : x < y ? -1 : 0) * (sortAsc ? 1 : -1);
+    });
+  }
+  const signed = TABLE.columns.map(c => /收益|涨跌|盈亏|超额|%|IC/.test(c));
+  $('#tinfo').textContent = `${rows.length} / ${TABLE.total} 行` + (TABLE.truncated ? `（只显示最近 ${TABLE.rows.length} 行，完整数据请下载）` : '') + (TABLE.mtime ? ` · 更新 ${TABLE.mtime}` : '');
+  if(!TABLE.columns.length){ $('#table').innerHTML = '<p class="muted" style="padding:12px">文件是空的</p>'; return; }
+  $('#table').innerHTML = '<table><thead><tr>' +
+    TABLE.columns.map((c, i) => `<th data-i="${i}">${esc(c)}${sortCol === i ? (sortAsc ? ' ▲' : ' ▼') : ''}</th>`).join('') +
+    '</tr></thead><tbody>' +
+    rows.map(r => '<tr>' + r.map((v, i) => {
+      if(typeof v === 'number'){ const cls = signed[i] ? (v > 0 ? ' pos' : v < 0 ? ' neg' : '') : ''; return `<td class="num${cls}">${fmt(v)}</td>`; }
+      return `<td>${esc(v)}</td>`;
+    }).join('') + '</tr>').join('') + '</tbody></table>';
+  $$('#table th').forEach(th => th.onclick = () => { const i = +th.dataset.i; if(sortCol === i) sortAsc = !sortAsc; else { sortCol = i; sortAsc = false; } renderTable(); });
+}
+$('#dl').onclick = async () => {
+  const p = $('#file').value; if(!p) return;
+  try {
+    const b = await (await api('/api/panel/download?path=' + encodeURIComponent(p))).blob();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = p.split('/').pop(); a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch(e) { alert(e.message); }
+};
+
+// ---------- dashboard ----------
+async function loadDash(){
+  try {
+    const r = await api('/api/panel/dashboard');
+    $('#dash').srcdoc = await r.text();
+    $('#dashInfo').textContent = '看板更新于 ' + (r.headers.get('X-Updated-At') || '') + '。每天 T+1 结算后自动刷新，也可以在「执行」里点「刷新看板」。';
+  } catch(e) {
+    $('#dash').srcdoc = `<p style="font-family:sans-serif;color:#666;padding:20px">${esc(e.message)}</p>`;
+    $('#dashInfo').textContent = '';
+  }
+}
+$('#dashReload').onclick = loadDash;
+
+// ---------- cron logs ----------
+async function loadLogList(){
+  let r; try { r = await J('/api/panel/logs'); } catch(e) { return; }
+  const prev = $('#logname').value;
+  $('#logname').innerHTML = r.logs.length ? r.logs.map(l => `<option value="${esc(l.name)}">${esc(l.name)} · ${esc(l.mtime)}</option>`).join('') : '<option value="">（还没有定时任务日志）</option>';
+  if(prev && r.logs.some(l => l.name === prev)) $('#logname').value = prev;
+  loadCronLog();
+}
+async function loadCronLog(){
+  const n = $('#logname').value, pre = $('#cronlog');
+  if(!n){ pre.textContent = '还没有定时任务日志。定时任务跑过之后，sniper_cron.log、screener_cron.log、tracker_cron.log、archive_cron.log 会出现在这里。'; $('#loginfo').textContent = ''; return; }
+  try {
+    const r = await J(`/api/panel/logs/tail?name=${encodeURIComponent(n)}&lines=${$('#loglines').value}`);
+    pre.textContent = r.text || '（空）'; pre.scrollTop = pre.scrollHeight;
+    $('#loginfo').textContent = `更新 ${r.mtime} · ${(r.size / 1024).toFixed(0)} KB`;
+  } catch(e) { pre.textContent = e.message; }
+}
+$('#logname').onchange = loadCronLog;
+$('#loglines').onchange = loadCronLog;
+$('#logReload').onclick = loadLogList;
+
+// ---------- key ----------
+$('#saveKey').onclick = () => {
+  KEY = $('#key').value.trim(); localStorage.setItem('asq_key', KEY); note('');
+  if(!KEY){ note('先在右上角输入 API Key。'); return; }
+  refresh();
+  if(TAB === 'data') loadKinds(); if(TAB === 'dash') loadDash(); if(TAB === 'logs') loadLogList();
+};
+$('#key').onkeydown = e => { if(e.key === 'Enter') $('#saveKey').click(); };
+
+if(KEY) refresh(); else note('先在右上角输入 API Key（服务器 .env 里的 API_SECRET_KEY），再点「连接」。');
+setInterval(() => { if(KEY && TAB === 'run' && !document.hidden) refresh(); }, 5000);
+</script>
+</body>
+</html>

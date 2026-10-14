@@ -158,3 +158,38 @@ API_SECRET_KEY=your_token_here   # 若配置则启用 X-API-Key / Bearer 鉴权
 ...
 ```
 > **提示**：建议至少累积 60~120 个有效交易日样本后，再对策略参数进行统计检验与实盘决策。
+
+## 📈 跟踪看板与原始数据存档
+
+### 原始数据存档（`src/data/raw/`，不进 git）
+免费接口拿不到历史竞价快照，新浪 1 分钟线也只保留最近约 8 个交易日，所以每天都要存一份：
+- `raw/auction/tx_auction_{YYYYMMDD}.json.gz`：09:25 腾讯竞价快照原文（含每次轮询）+ 解析结果，sniper 运行时自动保存
+- `raw/minute/sina_1min_{YYYYMMDD}.csv.gz`：当天相关标的（今日/昨日竞价候选 + 新池子）的新浪 1 分钟线原始数据，cron 16:20 保存
+
+```bash
+python run_all.py archive            # 存今天（非交易日自动跳过）
+python run_all.py archive 20261013   # 存指定交易日
+python run_all.py archive backfill   # 补存最近 7 个交易日（首次部署后立刻跑一次）
+```
+
+### 跟踪看板（`src/data/report/dashboard.html`）
+每天 16:00 tracker 结算后自动刷新，也可手动 `python run_all.py report`。单文件 HTML，不依赖 CDN，下载到本地用浏览器打开：
+
+```bash
+scp -P <端口> <用户>@<服务器>:~/a_share_quant/src/data/report/dashboard.html .
+```
+
+内容：按 T 日汇总的胜率/等权平均净收益、与中证1000 同期对比、累计收益曲线、竞价得分分档（看收益是否随得分单调递增）、因子 IC、告警（竞价快照无效、跳过比例 > 20%、有竞价文件却没结算）。
+样本不足 30 个交易日时，看板会提示结论不可靠。
+
+## 网页操作面板（/panel）
+
+在浏览器里操作整套系统：一键执行选股、竞价打分、T+1 结算、原始数据存档、刷新看板，执行时实时看日志；查看观察池、竞价结果、纸面账本、每日统计、跟踪看板和定时任务日志。
+
+- **必须设置 `API_SECRET_KEY`。** 面板能执行任务，未设置密钥时 `/api/panel/*` 一律返回 503。`deploy_linux.sh` 会在 `.env` 为空时自动生成一个，用 `grep API_SECRET_KEY .env` 查看；Docker 部署请自己在 `.env` 里填好再 `docker compose up -d --build`。
+- **只监听本机 `127.0.0.1:8000`，不对公网开放。** 在自己电脑执行 `ssh -L 8000:127.0.0.1:8000 用户名@服务器`，保持窗口不关，打开 `http://127.0.0.1:8000/panel`，输入密钥。
+- **同一时间只跑一个任务。** 检测到 cron 触发的 `run_all.py` 正在运行时，手动执行会被拒绝，避免账本重复写入。
+- 手动执行的日志保存在 `logs/panel_jobs/`，关掉网页任务也会继续跑，回来可以接着看。
+- 非 Docker 部署：`deploy_linux.sh` 会注册 systemd 服务 `asq-api`（开机自启、崩溃自动重启），`sudo systemctl status asq-api` 查看状态。
+- `deploy_linux.sh` 不再放行 8000 端口，并会删除旧版本脚本加过的 ufw / iptables 放行规则。
+
