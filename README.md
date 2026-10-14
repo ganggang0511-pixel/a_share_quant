@@ -88,6 +88,31 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
+### 3. 服务器更新代码 (甲骨文云)
+在 GitHub 上合并 PR 后，登录服务器执行更新。更新方式取决于部署方式，先确认当前用的是哪一种：
+```bash
+docker ps | grep ashare_quant_engine     # 有输出 → Docker 部署
+crontab -l | grep a_share_quant          # 有输出 → deploy_linux.sh 直接部署
+```
+
+**Docker 部署**：代码在构建镜像时打包进容器，只 `git pull` 不会生效，必须重新构建：
+```bash
+cd <仓库目录>
+git pull
+docker compose up -d --build
+```
+`src/data`、`logs`、`config` 以目录方式挂载进容器，重新构建不会丢失账本和日志。
+
+**deploy_linux.sh 部署**：宿主机 cron 每次直接调用仓库代码，`git pull` 后即生效：
+```bash
+cd <仓库目录>
+git pull
+# 若本次更新改了 requirements.txt，需要重新安装依赖：
+source .venv/bin/activate && pip install -r requirements.txt
+```
+
+> ⚠️ **两种方式只保留一种。** 如果两条检查命令都有输出，说明容器内 cron 和宿主机 cron 同时在跑，每天的任务会执行两遍，账本会出现重复行。
+
 ---
 
 ## 🔒 API 安全与微服务配置
