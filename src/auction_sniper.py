@@ -10,8 +10,6 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 from . import cfg, logger
 
 # --------- Configurable thresholds (fallback to defaults) ---------
-AUCTION_AMOUNT_THRESHOLD_SMALL = cfg.get("AUCTION_AMOUNT_THRESHOLD_SMALL", 800.0)  # 万元
-AUCTION_AMOUNT_THRESHOLD_LARGE = cfg.get("AUCTION_AMOUNT_THRESHOLD_LARGE", 2000.0)  # 万元
 AUCTION_PRICE_MIN_PCT = cfg.get("AUCTION_PRICE_MIN_PCT", 0.5)  # %
 AUCTION_PRICE_MAX_PCT = cfg.get("AUCTION_PRICE_MAX_PCT", 3.8)  # %
 WATCH_POOL_FILE = cfg.get("OUTPUT_WATCH_POOL", "watch_pool_latest.csv")

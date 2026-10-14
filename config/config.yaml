@@ -30,8 +30,8 @@ DAY_RISE_BRAKE_RATIO: 0.8          # 当日涨幅过热刹车线 (防追高追�
 POC_DISTANCE_MAX: 0.05             # 收盘偏离POC上沿最大安全距离
 
 # 09:25 集合竞价决断阈值
-AUCTION_AMOUNT_THRESHOLD_SMALL: 800.0   # 中小盘竞价成交额达标线 (万元)
-AUCTION_AMOUNT_THRESHOLD_LARGE: 2000.0  # 大盘股竞价成交额达标线 (万元)
+AUCTION_AMOUNT_RATIO_THRESHOLD: 0.01     # 竞价成交额 ÷ 近5日日均成交额 的达标线 (0.01 = 1%)
+                                        # 真实 09:25 竞价额通常只占日成交额的几个百分点，建议用实盘数据校准
 AUCTION_PRICE_MIN_PCT: 0.5              # 竞价良性高开下沿 %
 AUCTION_PRICE_MAX_PCT: 3.8              # 竞价良性高开上沿 %
 
