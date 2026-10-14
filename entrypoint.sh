@@ -38,6 +38,8 @@ service cron start || cron
 
 echo "[√] Docker 内部 Crontab 定时任务已启动 (09:24 竞价狙击 & 15:40 选股 & 16:00 T+1结算)"
 
-# 启动 FastAPI 微服务 (支持通过环境变量动态配置端口)
+if [ -z "${API_SECRET_KEY}" ]; then echo "[!] 未设置 API_SECRET_KEY：网页面板 /panel 的执行接口会被禁用，请在 .env 中设置"; fi
+
+# 启动 FastAPI 微服务（含网页面板 /panel） (支持通过环境变量动态配置端口)
 APP_PORT="${API_PORT:-8000}"
 exec uvicorn api_server:app --host 0.0.0.0 --port "$APP_PORT"
