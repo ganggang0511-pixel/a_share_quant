@@ -169,7 +169,9 @@ class TestCostCalculationBoundary(unittest.TestCase):
 
             result = evaluate_day_settlement(trade_date="20261012")
 
-        self.assertTrue(result.empty, "T 日一字涨停无法买入时应跳过，结果为空表")
+        self.assertEqual(len(result), 1, "跳过的票也应写入账本")
+        self.assertEqual(result.iloc[0]["可成交状态"], "跳过:T日涨停买不进")
+        self.assertEqual(result.iloc[0]["胜负"], "未成交")
 
 
 if __name__ == "__main__":

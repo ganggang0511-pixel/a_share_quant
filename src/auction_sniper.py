@@ -41,8 +41,19 @@ def get_realtime_tx_quotes(symbols):
                 "pre_close": float(fields[4]) if fields[4] else 0.0,   # 昨收
                 "auction_vol": float(fields[36]) if fields[36] else 0.0,  # 竞价成交量(手)
                 "auction_amount": float(fields[37]) if fields[37] else 0.0,  # 竞价成交额(万)
+                "quote_time": fields[30],  # 报价时间 YYYYMMDDHHMMSS
             }
     return quotes
+
+def _is_auction_snapshot(quote_time: str, today_str: str) -> bool:
+    """腾讯报价自带时间戳 fields[30]（YYYYMMDDHHMMSS）。
+    只有当日 09:25:00–09:29:59 的快照才是集合竞价结果——此时累计成交额(fields[37]) == 竞价成交额。
+    09:15–09:25 的是虚拟撮合价，09:30 以后混入了连续竞价成交。"""
+    qt = str(quote_time or "").strip()
+    if len(qt) < 14 or not qt[:14].isdigit():
+        return False
+    return qt[:8] == today_str and "092500" <= qt[8:14] <= "092959"
+
 
 def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
     script_dir = Path(__file__).resolve().parent
@@ -83,30 +94,39 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
     import time
     from datetime import time as _time
 
+    today_str = datetime.now().strftime("%Y%m%d")
+    # cron 09:24:20 启动：先等到 09:25:03 再抓，避免拿到 09:15–09:25 的虚拟撮合价后提前 break
+    now = datetime.now()
+    target = now.replace(hour=9, minute=25, second=3, microsecond=0)
+    if now.replace(hour=9, minute=20, second=0, microsecond=0) <= now < target:
+        wait_s = (target - now).total_seconds()
+        logger.info("等待至 09:25:03 再抓取竞价快照（%.0f 秒）", wait_s)
+        time.sleep(wait_s)
+
+    def _ready(q):
+        return q.get("open_price", 0) > 0 and _is_auction_snapshot(q.get("quote_time", ""), today_str)
+
     quotes = {}
     valid_count = 0
-    for attempt in range(15):  # 最多等待约30秒
+    for attempt in range(15):  # 最多再等约 30 秒
         quotes = get_realtime_tx_quotes(symbols)
-        valid_count = sum(1 for q in quotes.values() if q.get("open_price", 0) > 0)
+        valid_count = sum(1 for q in quotes.values() if _ready(q))
         if valid_count >= len(symbols) * 0.85:
             break
         now = datetime.now()
-        # 宽容窗口：09:24:20 ~ 09:26:30
-        if now.hour == 9 and ((now.minute == 24 and now.second >= 20) or now.minute == 25 or (now.minute == 26 and now.second <= 30)):
-            logger.info("等待交易所 09:25 撮合切片广播... (已就绪 %d/%d，2秒后重试 [第%d/15次])", valid_count, len(symbols), attempt + 1)
+        if now.hour == 9 and (now.minute == 25 or (now.minute == 26 and now.second <= 30)):
+            logger.info("等待 09:25 竞价快照... (已就绪 %d/%d，2秒后重试 [第%d/15次])", valid_count, len(symbols), attempt + 1)
             time.sleep(2)
         else:
             break
 
-    # 在真正拿到数据之后再取时间，判断是否在集合竞价合法窗口 09:25:00-09:29:59
-    # （cron 09:24:20 启动，若在循环前取值会永远判为无效）
-    _fetch_time = datetime.now()
-    _valid_window = _time(9, 25, 0) <= _fetch_time.time() <= _time(9, 29, 59)
+    # 有效性以报价自带时间戳为准，不依赖本机时钟：≥85% 标的为当日 09:25:00–09:29:59 快照才算有效
+    _valid_window = valid_count >= len(symbols) * 0.85
+    sample_times = sorted({str(q.get("quote_time", "")) for q in quotes.values()})
+    logger.info("竞价快照：有效 %d/%d，报价时间范围 %s ~ %s", valid_count, len(symbols),
+                sample_times[0] if sample_times else "-", sample_times[-1] if sample_times else "-")
     if not _valid_window:
-        logger.warning("抓取时间 %s 不在 09:25-09:29:59 窗口内，后续竞价抢筹判断将标记为无效", _fetch_time)
-    if valid_count < len(symbols) * 0.85:
-        logger.warning("有效报价不足 85%%（%d/%d），整批竞价数据标记为无效", valid_count, len(symbols))
-        _valid_window = False
+        logger.warning("有效竞价快照不足 85%%（%d/%d），整批竞价数据标记为无效", valid_count, len(symbols))
 
     evaluated = []
     for _, row in pool_df.iterrows():
