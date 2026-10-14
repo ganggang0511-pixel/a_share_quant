@@ -193,3 +193,32 @@ scp -P <端口> <用户>@<服务器>:~/a_share_quant/src/data/report/dashboard.h
 - 非 Docker 部署：`deploy_linux.sh` 会注册 systemd 服务 `asq-api`（开机自启、崩溃自动重启），`sudo systemctl status asq-api` 查看状态。
 - `deploy_linux.sh` 不再放行 8000 端口，并会删除旧版本脚本加过的 ufw / iptables 放行规则。
 
+### 从外网访问面板：Cloudflare 固定隧道（推荐）
+
+服务器不用开放任何端口，`cloudflared` 只向外连接 Cloudflare，自带 HTTPS。Docker 部署和非 Docker 部署都适用，因为两种方式都把面板监听在服务器本机 `127.0.0.1:8000`。
+
+**前提：** 你有一个托管在 Cloudflare 上的域名。
+
+1. **新建隧道。** Cloudflare 后台 → Zero Trust → Networks → Tunnels → Create a tunnel → 选 Cloudflared，名字随意，例如 `asq-panel`。
+   按页面提示，在服务器上安装 cloudflared，并执行它给出的命令：
+   ```bash
+   sudo cloudflared service install <页面上给出的 token>
+   ```
+   回到后台，隧道状态变成 **Healthy** 就说明连上了。
+2. **添加 Public Hostname。** 在隧道的 Public Hostname 页签里添加：
+   - Subdomain：`panel`，Domain：你的域名
+   - Service：Type 选 `HTTP`，URL 填 `127.0.0.1:8000`
+3. **加访问控制（必须做，不要跳过）。** Zero Trust → Access → Applications → Add an application → Self-hosted：
+   - Application domain：`panel.你的域名`
+   - Policy：Action 选 `Allow`，Include 选 `Emails`，只填你自己的邮箱
+   - 登录方式用默认的 One-time PIN（邮箱验证码）即可
+
+   面板可以直接执行任务，放到公网上不能只靠 API Key 保护。
+4. **访问。** 打开 `https://panel.你的域名/panel`，先用邮箱验证码通过 Cloudflare 登录，再在面板里输入 `API_SECRET_KEY`。
+
+**排查与关闭：**
+- `sudo systemctl status cloudflared` 查看隧道服务；`sudo journalctl -u cloudflared -n 50` 看日志。
+- 后台显示 502：通常是面板服务没起来。非 Docker 部署看 `sudo systemctl status asq-api`，Docker 部署看 `docker ps`；在服务器上 `curl -i http://127.0.0.1:8000/readyz` 应返回 204。
+- 临时关闭外网访问：`sudo systemctl stop cloudflared`，或在后台删掉这个 Public Hostname。
+
+**不建议直接用 `IP:端口` 访问：** 走 HTTP 明文，API Key 会在网上明文传输；需要把服务改成监听 `0.0.0.0` 并在甲骨文安全列表放行端口；而且服务器 IP 已出现在本仓库的 git 历史里。用隧道就不需要在甲骨文安全列表放行 8000。
