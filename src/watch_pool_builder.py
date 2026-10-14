@@ -314,16 +314,27 @@ def screen_one(row: pd.Series) -> dict:
     return base
 
 
-def main():
+def main(target_signal_date=None):
     # 交易日校验
-    from utils.trading_calendar import is_trading_day, get_next_trading_day
-    today_str = datetime.now().strftime("%Y%m%d")
-    if not is_trading_day(today_str):
-        logger.info(f"非交易日 {today_str}，跳过选股结果保存")
-        return
-    # S 日（选股信号日）为今日，exec 日（竞价执行日）为下一个交易日
-    signal_date = today_str
-    exec_date = get_next_trading_day(today_str)
+    from utils.trading_calendar import is_trading_day, get_next_trading_day, get_prev_trading_day
+    now = datetime.now()
+    today_str = now.strftime("%Y%m%d")
+
+    if target_signal_date:
+        signal_date = str(target_signal_date).strip()
+        exec_date = get_next_trading_day(signal_date)
+    else:
+        # 若在早盘集合竞价前 (09:15 之前) 补跑选股，全市场数据为昨日盘后切片，信号日应为上一交易日，执行日为今日
+        if (now.hour < 9) or (now.hour == 9 and now.minute < 15):
+            signal_date = get_prev_trading_day(today_str) if is_trading_day(today_str) else get_prev_trading_day(today_str)
+            exec_date = today_str if is_trading_day(today_str) else get_next_trading_day(signal_date)
+            logger.info("早盘开盘前运行选股：自动对齐信号日(昨日)=%s，竞价执行日(今日)=%s", signal_date, exec_date)
+        else:
+            if not is_trading_day(today_str):
+                logger.info(f"非交易日 {today_str}，跳过选股结果保存")
+                return
+            signal_date = today_str
+            exec_date = get_next_trading_day(today_str)
 
     logger.info("1. 抓取全市场行情并执行风格市值初筛 (%s)…", POOL_STYLE)
     universe = get_universe()
@@ -368,4 +379,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    date_arg = sys.argv[1].strip() if len(sys.argv) > 1 else None
+    main(date_arg)
