@@ -47,6 +47,10 @@ cat << EOF >> "$CRON_TMP"
 40 15 * * 1-5 cd $SCRIPT_DIR && $PYTHON_BIN run_all.py screener >> $SCRIPT_DIR/screener_cron.log 2>&1 # a_share_quant
 # A股量化系统：09:25集合竞价狙击决断 (周一至周五 09:24:20 预热唤醒，等待09:25撮合切片广播)
 24 09 * * 1-5 sleep 20 && cd $SCRIPT_DIR && $PYTHON_BIN run_all.py sniper >> $SCRIPT_DIR/sniper_cron.log 2>&1 # a_share_quant
+# A股量化系统：T+1 纸面交易结算 + 刷新看板 (周一至周五 16:00)
+00 16 * * 1-5 cd $SCRIPT_DIR && $PYTHON_BIN run_all.py tracker >> $SCRIPT_DIR/tracker_cron.log 2>&1 # a_share_quant
+# A股量化系统：原始分钟线存档 (周一至周五 16:20)
+20 16 * * 1-5 cd $SCRIPT_DIR && $PYTHON_BIN run_all.py archive >> $SCRIPT_DIR/archive_cron.log 2>&1 # a_share_quant
 EOF
 
 crontab "$CRON_TMP"

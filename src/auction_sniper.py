@@ -14,6 +14,7 @@ AUCTION_PRICE_MIN_PCT = cfg.get("AUCTION_PRICE_MIN_PCT", 0.5)  # %
 AUCTION_PRICE_MAX_PCT = cfg.get("AUCTION_PRICE_MAX_PCT", 3.8)  # %
 WATCH_POOL_FILE = cfg.get("OUTPUT_WATCH_POOL", "watch_pool_latest.csv")
 AUCTION_AMOUNT_RATIO_THRESHOLD = cfg.get("AUCTION_AMOUNT_RATIO_THRESHOLD", 0.01)  # 竞价额占近5日均成交额的比例阈值
+_LAST_RAW = {"text": ""}  # 最近一次腾讯报价原文，供原始数据存档
 
 @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=5))
 def get_realtime_tx_quotes(symbols):
@@ -25,6 +26,7 @@ def get_realtime_tx_quotes(symbols):
     resp = requests.get(url, timeout=3)
     resp.encoding = "gbk"
     resp.raise_for_status()
+    _LAST_RAW["text"] = resp.text
     quotes = {}
     for line in resp.text.strip().split(";"):
         if not line or '="' not in line:
@@ -106,8 +108,10 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
 
     quotes = {}
     valid_count = 0
+    raw_attempts = []  # 每次轮询的原文都存档，便于事后核对快照时点
     for attempt in range(15):  # 最多再等约 30 秒
         quotes = get_realtime_tx_quotes(symbols)
+        raw_attempts.append({"fetched_at": datetime.now().isoformat(timespec="seconds"), "raw_text": _LAST_RAW["text"]})
         valid_count = sum(1 for q in quotes.values() if _ready(q))
         if valid_count >= len(symbols) * 0.85:
             break
@@ -125,6 +129,15 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
                 sample_times[0] if sample_times else "-", sample_times[-1] if sample_times else "-")
     if not _valid_window:
         logger.warning("有效竞价快照不足 85%%（%d/%d），整批竞价数据标记为无效", valid_count, len(symbols))
+
+    # 原始数据存档（免费接口拿不到历史竞价快照，每天存一份才能回测）；失败不影响打分
+    try:
+        from .raw_archive import archive_auction_snapshot
+        snap_path = archive_auction_snapshot(today_str, raw_attempts, quotes, {
+            "valid_count": valid_count, "n_symbols": len(symbols), "valid": bool(_valid_window)})
+        logger.info("竞价快照原文已存档: %s", snap_path)
+    except Exception as e:
+        logger.warning("竞价快照存档失败（不影响打分）: %s", e)
 
     evaluated = []
     for _, row in pool_df.iterrows():

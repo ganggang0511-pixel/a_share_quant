@@ -27,6 +27,8 @@ TZ=Asia/Shanghai
 40 15 * * 1-5 root . /app/cron_env.sh && cd /app && python run_all.py screener >> /app/logs/screener_cron.log 2>&1
 # 16:00 T+1 纸面交易结算
 00 16 * * 1-5 root . /app/cron_env.sh && cd /app && python run_all.py tracker >> /app/logs/tracker_cron.log 2>&1
+# 16:20 原始分钟线存档（新浪只保留约 8 个交易日，必须每天存）
+20 16 * * 1-5 root . /app/cron_env.sh && cd /app && python run_all.py archive >> /app/logs/archive_cron.log 2>&1
 EOF
 
 chmod 0644 "$CRON_FILE"
