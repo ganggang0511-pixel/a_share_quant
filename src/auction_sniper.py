@@ -79,15 +79,11 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
     ]
     logger.info("获取 %d 只标的的 09:25 集合竞价数据…", len(symbols))
     
-    # 记录抓取时间并判断是否在集合竞价合法窗口 09:25:00-09:29:59
     import time
     from datetime import time as _time
-    _fetch_time = datetime.now()
-    _valid_window = _time(9, 25, 0) <= _fetch_time.time() <= _time(9, 29, 59)
-    if not _valid_window:
-        logger.warning("抓取时间 %s 不在 09:25-09:29:59 窗口内，后续竞价抢筹判断将标记为无效", _fetch_time)
 
     quotes = {}
+    valid_count = 0
     for attempt in range(15):  # 最多等待约30秒
         quotes = get_realtime_tx_quotes(symbols)
         valid_count = sum(1 for q in quotes.values() if q.get("open_price", 0) > 0)
@@ -101,6 +97,16 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
         else:
             break
 
+    # 在真正拿到数据之后再取时间，判断是否在集合竞价合法窗口 09:25:00-09:29:59
+    # （cron 09:24:20 启动，若在循环前取值会永远判为无效）
+    _fetch_time = datetime.now()
+    _valid_window = _time(9, 25, 0) <= _fetch_time.time() <= _time(9, 29, 59)
+    if not _valid_window:
+        logger.warning("抓取时间 %s 不在 09:25-09:29:59 窗口内，后续竞价抢筹判断将标记为无效", _fetch_time)
+    if valid_count < len(symbols) * 0.85:
+        logger.warning("有效报价不足 85%%（%d/%d），整批竞价数据标记为无效", valid_count, len(symbols))
+        _valid_window = False
+
     evaluated = []
     for _, row in pool_df.iterrows():
         code = str(row["代码"]).zfill(6)
@@ -109,6 +115,10 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
         if not q or q["pre_close"] <= 0:
             continue
         open_p = q["open_price"]
+        if open_p <= 0:
+            # 停牌或数据未就绪：无竞价信息，跳过不打分
+            logger.debug("跳过 %s：open_price=0（停牌或数据未就绪）", code)
+            continue
         pre_c = q["pre_close"]
         auction_pct = (open_p / pre_c - 1) * 100
         poc_high = float(row.get("POC上沿", 0))
@@ -177,6 +187,7 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
             "竞价金额(万)": round(amt, 1),
             "竞价判定": "+".join(signals) if signals else "表现平平",
             "竞价得分": score,
+            "数据有效": bool(_valid_window),
         })
 
     if not evaluated:

@@ -24,7 +24,7 @@ jobs:
 
       # P0 guard: 任何语法错误在这里就能发现，不等到运行时
       - name: Syntax check (py_compile)
-        run: python -m compileall -q src/
+        run: python -m compileall -q .
 
       - name: Run tests (offline, no network)
         run: pytest tests/ -v --tb=short

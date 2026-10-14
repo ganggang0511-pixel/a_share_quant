@@ -86,10 +86,10 @@ def limit_prices(pre_close, code, name):
             return float("inf"), float("-inf")
     except Exception:
         return float("inf"), float("-inf")
-    if "ST" in str(name):
-        up, down = 1.05, 0.95
-    elif str(code).startswith(("688", "30")):
+    if str(code).startswith(("688", "30")):
         up, down = 1.20, 0.80
+    elif "ST" in str(name):
+        up, down = 1.05, 0.95
     else:
         up, down = 1.10, 0.90
     return round(pre_close * up, 2), round(pre_close * down, 2)

@@ -28,10 +28,16 @@ class TestLimitPrices(unittest.TestCase):
         self.assertAlmostEqual(down, 24.0, places=2)
 
     def test_st_stock(self):
-        """ST 股票涨跌停为 ±5%"""
+        """主板 ST 股票涨跌停为 ±5%"""
         up, down = limit_prices(8.0, "600001", "ST某股")
         self.assertAlmostEqual(up,   8.40, places=2)
         self.assertAlmostEqual(down, 7.60, places=2)
+
+    def test_chuangye_st_stock(self):
+        """创业板/科创板 ST 股票涨跌停依然为 ±20%"""
+        up, down = limit_prices(10.0, "300001", "ST某创")
+        self.assertAlmostEqual(up,   12.0, places=2)
+        self.assertAlmostEqual(down,  8.0, places=2)
 
     def test_invalid_pre_close(self):
         """前收盘价 <=0 时返回 (inf, -inf)，不应崩溃"""
