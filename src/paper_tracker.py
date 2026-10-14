@@ -8,6 +8,8 @@ import pandas as pd
 import numpy as np
 import akshare as ak
 from typing import List, Dict
+import time
+from tenacity import retry, stop_after_attempt, wait_exponential
 project_root = Path(__file__).resolve().parent.parent
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
@@ -92,63 +94,135 @@ def _limit_prices(pre_close: float, code: str, name: str = "") -> tuple:
     return round(pre_close * up_ratio, 2), round(pre_close * down_ratio, 2)
 
 
-def _get_daily_bar(symbol: str, trade_date: str) -> dict:
-    """用 akshare 日线接口获取某天的 open/close/high/low/pre_close，返回 dict 或 None"""
+# 买入窗口：跳过 09:31 第一根。新浪 1 分钟线把 09:25 集合竞价成交并进了第一根
+# （实测其 open 恒等于竞价价、量是第二根的 1.5–2.5 倍），会把 VWAP 拉向竞价价。
+BUY_WINDOW_START = "09:32"
+BUY_WINDOW_END = "09:36"
+LIMIT_EPS = 0.005  # 涨跌停价比较的浮点容差
+HIST_REQUEST_INTERVAL = float(os.environ.get("HIST_REQUEST_INTERVAL", 0.3))  # 东财请求间隔(秒)
+
+LEDGER_COLUMNS = [
+    "交易日期", "卖出日期", "代码", "名称", "竞价得分", "买入价来源", "T日开盘价", "买入价(VWAP)",
+    "T+1开盘价", "T+1收盘卖出价", "T+1日内最高", "T+1日内最低", "可成交状态",
+    "开盘卖出收益%", "收盘卖出毛收益%", "交易成本(bps)", "扣费净收益率%",
+    "日内最大浮盈%", "日内最大浮亏%", "胜负", "日线来源",
+]
+
+_MINUTE_CACHE: Dict[str, pd.DataFrame] = {}
+
+
+@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=6), reraise=True)
+def _fetch_hist_daily(code6: str, trade_date: str) -> pd.DataFrame:
+    """东财日线（实测不稳定，常见 RemoteDisconnected），带 3 次指数退避重试"""
+    return ak.stock_zh_a_hist(symbol=code6, period="daily",
+                              start_date=trade_date, end_date=trade_date, adjust="")
+
+
+@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=6), reraise=True)
+def _fetch_minute_raw(symbol: str) -> pd.DataFrame:
+    """新浪 1 分钟线；symbol 必须带 sh/sz 前缀。仅保留最近约 8 个交易日。"""
+    return ak.stock_zh_a_minute(symbol=symbol, period="1")
+
+
+def _get_minute_df(symbol: str) -> pd.DataFrame:
+    """分钟线（加 _date/_hm 辅助列），同一进程内按 symbol 缓存；失败返回空表且不缓存。"""
+    if symbol in _MINUTE_CACHE:
+        return _MINUTE_CACHE[symbol]
     try:
-        df = ak.stock_zh_a_hist(
-            symbol=symbol.lstrip("shsz"),
-            period="daily",
-            start_date=trade_date,
-            end_date=trade_date,
-            adjust="",
-        )
-        if df.empty:
-            return None
-        r = df.iloc[0]
-        return {
-            "open":      float(r.get("开盘", 0) or 0),
-            "close":     float(r.get("收盘", 0) or 0),
-            "high":      float(r.get("最高", 0) or 0),
-            "low":       float(r.get("最低", 0) or 0),
-            "pre_close": round(float(r.get("收盘", 0) or 0) - float(r.get("涨跌额", 0) or 0), 2),
-        }
+        df = _fetch_minute_raw(symbol)
     except Exception as e:
-        logger.warning("日线获取失败 %s %s: %s", symbol, trade_date, e)
+        logger.warning("分钟线获取失败 %s: %s", symbol, e)
+        return pd.DataFrame()
+    if df is None or df.empty:
+        return pd.DataFrame()
+    df = df.copy()
+    time_col = "day" if "day" in df.columns else "minute"
+    ts = df[time_col].astype(str)
+    df["_date"] = ts.str[:10].str.replace("-", "", regex=False)
+    df["_hm"] = ts.str[11:16]
+    for c in ("open", "high", "low", "close", "volume", "amount"):
+        if c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+    _MINUTE_CACHE[symbol] = df
+    return df
+
+
+def _bar_from_minute(symbol: str, trade_date: str) -> dict:
+    """用分钟线拼日线（东财失败时的备用源）。
+    open=首根 open（即 09:25 竞价价），high/low=全天极值，close=15:00 那根 close，
+    pre_close=上一交易日最后一根 close（未做除权调整，除权日涨跌停价会有偏差）。"""
+    df = _get_minute_df(symbol)
+    if df.empty:
         return None
+    day = df[df["_date"] == trade_date]
+    if day.empty or day["_hm"].iloc[-1] < "15:00":  # 无数据或当日未收盘
+        return None
+    prev = df[df["_date"] < trade_date]
+    if prev.empty:
+        return None
+    return {
+        "open": float(day["open"].iloc[0]),
+        "close": float(day["close"].iloc[-1]),
+        "high": float(day["high"].max()),
+        "low": float(day["low"].min()),
+        "pre_close": round(float(prev["close"].iloc[-1]), 2),
+        "source": "分钟线",
+    }
+
+
+def _get_daily_bar(symbol: str, trade_date: str) -> dict:
+    """某日 open/close/high/low/pre_close。
+    优先东财日线（重试 3 次），失败或为空则用分钟线拼日线；两者都失败返回 None。"""
+    try:
+        df = _fetch_hist_daily(symbol[-6:], trade_date)
+        if df is not None and not df.empty:
+            r = df.iloc[0]
+            close = float(r["收盘"])
+            return {
+                "open": float(r["开盘"]),
+                "close": close,
+                "high": float(r["最高"]),
+                "low": float(r["最低"]),
+                # stock_zh_a_hist 没有「昨收」列；adjust="" 时 涨跌额 相对交易所除权参考价
+                "pre_close": round(close - float(r["涨跌额"]), 2),
+                "source": "东财",
+            }
+    except Exception as e:
+        logger.warning("东财日线失败 %s %s（已重试），改用分钟线拼日线: %s", symbol, trade_date, e)
+    finally:
+        time.sleep(HIST_REQUEST_INTERVAL)
+    bar = _bar_from_minute(symbol, trade_date)
+    if bar is None:
+        logger.warning("日线获取失败 %s %s：东财与分钟线均不可用", symbol, trade_date)
+    return bar
 
 
 def _get_buy_window_df(symbol: str, trade_date: str) -> pd.DataFrame:
-    """T 日 09:30–09:35 分钟线子表；失败返回空表。
-    akshare stock_zh_a_minute 返回列名为 'day'，无 start_date/end_date 参数。"""
-    try:
-        df = ak.stock_zh_a_minute(symbol=symbol)  # 保留 sh/sz 前缀，去掉后接口取不到数据
-        if df.empty:
-            return df
-        time_col = "day" if "day" in df.columns else "minute"  # 列名兼容
-        df["_ts"] = df[time_col].astype(str)
-        date_prefix = f"{trade_date[:4]}-{trade_date[4:6]}-{trade_date[6:]}"
-        day_df = df[df["_ts"].str.startswith(date_prefix)]
-        if day_df.empty:
-            return day_df
-        return day_df[day_df["_ts"].str[11:16].between("09:30", "09:35")]
-    except Exception as e:
-        logger.warning("分钟线获取失败 %s %s: %s", symbol, trade_date, e)
-        return pd.DataFrame()
+    """T 日买入窗口（09:32–09:36，5 根）分钟线子表；失败返回空表。"""
+    df = _get_minute_df(symbol)
+    if df.empty:
+        return df
+    day = df[df["_date"] == trade_date]
+    return day[day["_hm"].between(BUY_WINDOW_START, BUY_WINDOW_END)]
 
 
 def _vwap_of(sub) -> float:
-    """分钟线子表算 VWAP；空表/异常返回 0"""
+    """VWAP = Σamount / Σvolume（新浪 volume 单位为股）；无 amount 列时退回 Σclose·volume / Σvolume。"""
     try:
-        if sub.empty:
+        if sub is None or sub.empty:
             return 0.0
-        return float((sub["close"].astype(float) * sub["volume"].astype(float)).sum()
-                     / sub["volume"].astype(float).sum())
+        vol = float(sub["volume"].astype(float).sum())
+        if vol <= 0:
+            return 0.0
+        if "amount" in sub.columns:
+            return float(sub["amount"].astype(float).sum()) / vol
+        return float((sub["close"].astype(float) * sub["volume"].astype(float)).sum()) / vol
     except Exception:
         return 0.0
 
 
 def _calc_vwap_minute(symbol: str, trade_date: str) -> float:
-    """计算 T 日 09:30-09:35 区间 VWAP；失败返回 0"""
+    """计算 T 日买入窗口 VWAP；失败返回 0"""
     return _vwap_of(_get_buy_window_df(symbol, trade_date))
 
 
@@ -160,8 +234,9 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
       - trade_date  = T 日（竞价执行日，即买入日）
       - signal_date = T-1 日（选股信号日，从交易日历取上一交易日）
       - exit_date   = T+1 日（卖出日，从交易日历取下一交易日）
-      - 买入价：T 日 09:30-09:35 VWAP（分钟线）；VWAP 缺失则跳过，不退回开盘价（防前视偏差）
-      - T 日一字涨停：09:30–09:35 窗口内分钟线最低价 ≥ 涨停价 → 无法买入，跳过
+      - 买入价：T 日 09:32-09:36 分钟线 VWAP（跳过含竞价成交的 09:31 首根）；缺失则跳过，不退回开盘价（防前视偏差）
+      - T 日涨停买不进：买入窗口内分钟线最低价 ≥ 涨停价 → 跳过
+      - 日线：东财优先（重试 3 次），失败用分钟线拼日线；跳过的票也写入账本并标明原因
       - 卖出价：T+1 日收盘价（或开盘价，均统计）
       - 一字涨停：T+1 日 open >= T+1 日涨停价 且 high == low → 无法卖出
       - 一字跌停：T+1 日 open <= T+1 日跌停价 且 high == low → 无法卖出
@@ -196,40 +271,53 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
     )
 
     settlement_rows = []
+    skip_counts: Dict[str, int] = {}
+
+    def _skip(code, name, score, reason, bar_t=None):
+        """跳过的票也写进账本（标明原因），才知道分母有多大"""
+        skip_counts[reason] = skip_counts.get(reason, 0) + 1
+        logger.warning("跳过 %s：%s", code, reason)
+        settlement_rows.append({
+            "交易日期": trade_date, "卖出日期": exit_date,
+            "代码": code, "名称": name, "竞价得分": score,
+            "买入价来源": "缺失",
+            "T日开盘价": round(bar_t["open"], 4) if bar_t else None,
+            "可成交状态": f"跳过:{reason}",
+            "胜负": "未成交",
+        })
+
     for _, row in sniper_df.iterrows():
         code = str(row["代码"]).zfill(6)
         sym = ("sh" if code.startswith("6") else "sz") + code
         name = row.get("名称", "")
         score = row.get("竞价得分", 0)
 
-        # ---------- T 日买入价：VWAP（09:30–09:35 窗口分钟线） ----------
+        # ---------- T 日买入价：09:32–09:36 窗口 VWAP（跳过含竞价量的 09:31 首根） ----------
         window_df = _get_buy_window_df(sym, trade_date)
         buy_vwap = _vwap_of(window_df)
 
-        # ---------- T 日日线 ----------
+        # ---------- T 日日线（东财，失败退回分钟线拼日线） ----------
         bar_t = _get_daily_bar(sym, trade_date)
         if bar_t is None:
-            logger.warning("跳过 %s：T 日日线获取失败", code)
+            _skip(code, name, score, "T日日线缺失")
             continue
 
-        # T 日一字涨停：窗口内分钟线最低价始终 ≥ 涨停价则买不进。
-        # 不用全天 high==low：开盘涨停、盘中开板的票全天 high≠low，
-        # 但 09:30–09:35 窗口内同样买不进。
+        # T 日涨停买不进：窗口内分钟线最低价始终 ≥ 涨停价。
+        # 不用全天 high==low：开盘涨停、盘中开板的票全天 high≠low，但窗口内同样买不进。
         limit_up_t, _ = _limit_prices(bar_t["pre_close"], code, name)
-        if not window_df.empty and float(window_df["low"].astype(float).min()) >= limit_up_t:
-            logger.warning("跳过 %s：T 日 09:30–09:35 窗口内一字涨停无法买入", code)
+        if not window_df.empty and float(window_df["low"].astype(float).min()) >= limit_up_t - LIMIT_EPS:
+            _skip(code, name, score, "T日涨停买不进", bar_t)
             continue
 
-        # VWAP 缺失时不退回开盘价：开盘价即 09:25 竞价价，信号本身来自竞价，
-        # 用它成交等于前视偏差，宁可跳过
+        # VWAP 缺失时不退回开盘价：开盘价即 09:25 竞价价，信号本身来自竞价，用它成交等于前视偏差
         if buy_vwap <= 0:
-            logger.warning("跳过 %s：T 日 09:30–09:35 VWAP 缺失", code)
+            _skip(code, name, score, "买入价缺失", bar_t)
             continue
 
         # ---------- T+1 日卖出价 ----------
         bar_t1 = _get_daily_bar(sym, exit_date)
         if bar_t1 is None:
-            logger.warning("跳过 %s：T+1 日(%s)日线获取失败", code, exit_date)
+            _skip(code, name, score, "T+1日线缺失", bar_t)
             continue
 
         open_t1  = bar_t1["open"]
@@ -239,35 +327,26 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
         pre_t1   = bar_t1["pre_close"]   # 即 T 日收盘价
 
         if pre_t1 <= 0 or open_t1 <= 0:
+            _skip(code, name, score, "T+1数据异常", bar_t)
             continue
 
         # ---------- 涨跌停判定（T+1 日卖出侧） ----------
         limit_up_price, limit_down_price = _limit_prices(pre_t1, code, name)
-        is_limit_up   = open_t1 >= limit_up_price   and abs(high_t1 - low_t1) < 0.01
-        is_limit_down = open_t1 <= limit_down_price and abs(high_t1 - low_t1) < 0.01
+        one_price = abs(high_t1 - low_t1) < 0.01
+        is_limit_up   = one_price and open_t1 >= limit_up_price - LIMIT_EPS
+        is_limit_down = one_price and open_t1 <= limit_down_price + LIMIT_EPS
 
         if is_limit_down:
-            # 卖出一字跌停：买盘枯竭，实际无法卖出
-            status = "T+1一字跌停无法卖出"
-            executable = False
-            sell_price  = close_t1
-            raw_return  = (sell_price - buy_vwap) / buy_vwap
-            net_return  = raw_return - TOTAL_COST_RATE
+            status = "T+1一字跌停无法卖出"   # 买盘枯竭，被套；按收盘价计账面亏损
         elif is_limit_up:
-            # 卖出一字涨停：买一封单充沛，持仓多头随时可获利卖出成交
-            status = "可成交(一字涨停)"
-            executable = True
-            sell_price  = close_t1
-            raw_return  = (sell_price - buy_vwap) / buy_vwap
-            net_return  = raw_return - TOTAL_COST_RATE
+            status = "可成交(一字涨停)"      # 封单充沛，持仓随时可卖
         else:
             status = "可成交"
-            executable = True
-            sell_price  = close_t1
-            raw_return  = (sell_price - buy_vwap) / buy_vwap
-            net_return  = raw_return - TOTAL_COST_RATE
-        open_return = (open_t1 - buy_vwap) / buy_vwap  # 开盘即卖
 
+        sell_price  = close_t1
+        raw_return  = (sell_price - buy_vwap) / buy_vwap
+        net_return  = raw_return - TOTAL_COST_RATE
+        open_return = (open_t1 - buy_vwap) / buy_vwap  # 开盘即卖
         max_gain = (high_t1 - buy_vwap) / buy_vwap
         max_loss = (low_t1  - buy_vwap) / buy_vwap
 
@@ -277,7 +356,7 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
             "代码":            code,
             "名称":            name,
             "竞价得分":        score,
-            "买入价来源":      "VWAP",                      # fallback 已删，恒为 VWAP，留作审计
+            "买入价来源":      f"VWAP {BUY_WINDOW_START}-{BUY_WINDOW_END}",
             "T日开盘价":       round(bar_t["open"], 4),
             "买入价(VWAP)":    round(buy_vwap, 4),
             "T+1开盘价":       round(open_t1, 4),
@@ -292,14 +371,15 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
             "日内最大浮盈%":   round(max_gain * 100, 2),
             "日内最大浮亏%":   round(max_loss * 100, 2),
             "胜负":            "盈利" if net_return > 0 else ("亏损" if net_return < 0 else "持平"),
+            "日线来源":        f"{bar_t.get('source', '东财')}/{bar_t1.get('source', '东财')}",
         })
 
     if not settlement_rows:
         logger.warning("没有可结算的标的")
         return pd.DataFrame()
 
-    res_df = pd.DataFrame(settlement_rows)
-    exec_df   = res_df[res_df["可成交状态"].str.startswith("可成交")]
+    res_df = pd.DataFrame(settlement_rows).reindex(columns=LEDGER_COLUMNS)
+    exec_df   = res_df[res_df["可成交状态"].astype(str).str.startswith("可成交")]
     strong_df = exec_df[exec_df["竞价得分"] >= 75]
 
     total_exec      = len(exec_df)
@@ -314,6 +394,8 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
     print(f"=== (扣除综合成本 {TOTAL_COST_RATE * 10000:.1f}bps: 佣金*2 {COMMISSION_BPS*2}bps + 印花税 {STAMP_TAX_BPS}bps + 滑点 {SLIPPAGE_BPS}bps) ===")
     print("=" * 70)
     print(f"总评估标的: {len(res_df)} 只 | 可成交标的: {total_exec} 只")
+    skip_desc = "，".join(f"{k} {v} 只" for k, v in skip_counts.items()) or "无"
+    print(f"跳过: {sum(skip_counts.values())} 只（{skip_desc}）")
     print(f"全池平均净收益: {avg_net_ret:+.2f}% | 全池胜率: {win_rate:.1f}%")
     print(f"强信号(≥75分): {len(strong_df)} 只 | 强信号胜率: {strong_win_rate:.1f}% | 强信号平均净收益: {strong_avg_ret:+.2f}%")
     print("=" * 70)
