@@ -7,7 +7,7 @@ import requests, re
 import pandas as pd
 import numpy as np
 import akshare as ak
-from typing import List, Dict
+from typing import List, Dict, Optional
 import time
 from tenacity import retry, stop_after_attempt, wait_exponential
 project_root = Path(__file__).resolve().parent.parent
