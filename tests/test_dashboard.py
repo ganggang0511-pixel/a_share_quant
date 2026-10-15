@@ -86,6 +86,59 @@ class TestDashboard(unittest.TestCase):
                                       trade_dir=self.tmp / "nope", out_path=self.tmp / "e.html")
         self.assertIn("暂无数据", out.read_text(encoding="utf-8"))
 
+    def test_legacy_ledger_without_exit_date(self):
+        legacy_csv = self.tmp / "legacy_ledger.csv"
+        # 老口径列：缺少"卖出日期"
+        legacy_csv.write_text(
+            "交易日期,代码,名称,竞价得分,开盘买入价,收盘卖出价,可成交状态,扣费净收益率%\n"
+            "20261012,300917,特发服务,100,33.75,32.03,可成交,-5.35\n",
+            encoding="utf-8-sig"
+        )
+        df = self.db.load_ledger(legacy_csv)
+        self.assertTrue(df.empty)
+        # build_dashboard 在老口径下不崩溃，正常生成空看板
+        out = self.db.build_dashboard(with_benchmark=True, ledger_path=legacy_csv,
+                                      trade_dir=self.tmp / "nope", out_path=self.tmp / "legacy_dash.html")
+        self.assertIn("暂无数据", out.read_text(encoding="utf-8"))
+
+
+class TestLegacyLedgerArchival(unittest.TestCase):
+    def setUp(self):
+        from src import paper_tracker as pt
+        self.pt = pt
+        self.tmp = Path(tempfile.mkdtemp())
+        self.ledger_path = self.tmp / "paper_trading_ledger.csv"
+
+    def test_legacy_ledger_archived_and_not_mixed(self):
+        # 1. 写入带有 BOM 的老口径文件
+        old_content = (
+            "交易日期,代码,名称,竞价得分,开盘买入价,收盘卖出价,可成交状态,扣费净收益率%\n"
+            "20261012,300917,特发服务,100,33.75,32.03,可成交,-5.35\n"
+        )
+        self.ledger_path.write_text(old_content, encoding="utf-8-sig")
+
+        # 2. 构造新口径数据写入
+        new_df = pd.DataFrame([{
+            "交易日期": "20261013", "卖出日期": "20261014", "代码": "000001",
+            "名称": "平安银行", "竞价得分": 100, "可成交状态": "可成交", "扣费净收益率%": 1.5
+        }]).reindex(columns=self.pt.LEDGER_COLUMNS)
+
+        self.pt.save_settlement_ledger(new_df, ledger_path=self.ledger_path)
+
+        # 3. 验证 legacy 目录存在归档文件，且内容与原始文件完全一致
+        legacy_dir = self.tmp / "legacy"
+        self.assertTrue(legacy_dir.exists())
+        legacy_files = list(legacy_dir.glob("paper_trading_ledger_legacy_*.csv"))
+        self.assertEqual(len(legacy_files), 1)
+        self.assertEqual(legacy_files[0].read_text(encoding="utf-8-sig"), old_content)
+
+        # 4. 验证新账本包含'卖出日期'，且没有混入老列
+        saved_df = pd.read_csv(self.ledger_path, dtype=str)
+        self.assertIn("卖出日期", saved_df.columns)
+        self.assertNotIn("开盘买入价", saved_df.columns)
+        self.assertEqual(len(saved_df), 1)
+        self.assertEqual(saved_df.iloc[0]["代码"], "000001")
+
 
 class TestRawArchive(unittest.TestCase):
     def setUp(self):

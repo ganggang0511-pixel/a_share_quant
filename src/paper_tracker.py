@@ -226,6 +226,43 @@ def _calc_vwap_minute(symbol: str, trade_date: str) -> float:
     return _vwap_of(_get_buy_window_df(symbol, trade_date))
 
 
+def save_settlement_ledger(res_df: pd.DataFrame, ledger_path: Optional[Path] = None) -> Path:
+    """保存或追加结算结果到账本文件。
+    若已存在文件缺少'卖出日期'列（老口径），自动原样归档到 legacy/ 目录，再按新口径新建写入。
+    """
+    target_path = Path(ledger_path or LEDGER_PATH)
+    trade_dir = target_path.parent
+    if target_path.exists():
+        try:
+            header_cols = pd.read_csv(target_path, nrows=0).columns.tolist()
+        except Exception:
+            header_cols = []
+
+        if "卖出日期" not in header_cols:
+            today_str = datetime.now().strftime("%Y%m%d")
+            legacy_dir = trade_dir / "legacy"
+            legacy_dir.mkdir(parents=True, exist_ok=True)
+            legacy_path = legacy_dir / f"paper_trading_ledger_legacy_{today_str}.csv"
+            if legacy_path.exists():
+                legacy_path = legacy_dir / f"paper_trading_ledger_legacy_{today_str}_{datetime.now().strftime('%H%M%S')}.csv"
+            import shutil
+            shutil.move(str(target_path), str(legacy_path))
+            logger.warning("检测到老口径账本缺少'卖出日期'列，已原样归档至: %s", legacy_path)
+            res_df.to_csv(target_path, index=False, encoding="utf-8-sig")
+        else:
+            old_ledger = pd.read_csv(target_path, dtype={"代码": str, "交易日期": str, "卖出日期": str})
+            combined = pd.concat([old_ledger, res_df]).drop_duplicates(
+                subset=["交易日期", "代码"], keep="last"
+            )
+            combined.to_csv(target_path, index=False, encoding="utf-8-sig")
+    else:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        res_df.to_csv(target_path, index=False, encoding="utf-8-sig")
+
+    logger.info("纸面交易结算账本已更新至: %s", target_path)
+    return target_path
+
+
 def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
     """
     T+1 收盘后结算。
@@ -405,16 +442,7 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
         print(strong_df[cols].to_string(index=False))
 
     # 归档到账本
-    if LEDGER_PATH.exists():
-        old_ledger = pd.read_csv(LEDGER_PATH, dtype={"代码": str})
-        combined = pd.concat([old_ledger, res_df]).drop_duplicates(
-            subset=["交易日期", "代码"], keep="last"
-        )
-        combined.to_csv(LEDGER_PATH, index=False, encoding="utf-8-sig")
-    else:
-        res_df.to_csv(LEDGER_PATH, index=False, encoding="utf-8-sig")
-
-    logger.info("纸面交易结算账本已更新至: %s", LEDGER_PATH)
+    save_settlement_ledger(res_df)
     return res_df
 
 if __name__ == "__main__":

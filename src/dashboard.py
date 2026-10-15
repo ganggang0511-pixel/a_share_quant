@@ -58,6 +58,9 @@ def load_ledger(path=None) -> pd.DataFrame:
     df = pd.read_csv(p, dtype={"代码": str, "交易日期": str, "卖出日期": str})
     if df.empty:
         return df
+    if "卖出日期" not in df.columns:
+        logger.warning("检测到老口径账本（缺少'卖出日期'列），老口径数据不纳入统计: %s", p)
+        return pd.DataFrame()
     df["代码"] = df["代码"].str.zfill(6)
     df["竞价得分"] = _num(df["竞价得分"]).fillna(0)
     df["扣费净收益率%"] = _num(df["扣费净收益率%"])
@@ -108,7 +111,9 @@ def fetch_benchmark(pairs) -> Dict[str, float]:
 
 # ---------------------------------------------------------------- 统计
 def daily_stats(df: pd.DataFrame, bench: Optional[Dict[str, float]] = None) -> pd.DataFrame:
-    if df.empty:
+    if df.empty or "卖出日期" not in df.columns:
+        if not df.empty and "卖出日期" not in df.columns:
+            logger.warning("检测到老口径账本（缺少'卖出日期'列），已跳过每日统计")
         return pd.DataFrame()
     rows = []
     for d, g in df.groupby("交易日期", sort=True):
@@ -364,14 +369,19 @@ def build_dashboard(with_benchmark: bool = True, ledger_path=None, trade_dir=Non
 
     summary: dict = {"交易日数": 0}
     cost_bps = float("nan")
-    if df.empty:
+    if df.empty or "卖出日期" not in df.columns:
+        if not df.empty and "卖出日期" not in df.columns:
+            logger.warning("检测到老口径账本，已跳过基准对比与统计")
         daily, buckets, ic, ledger_dates = pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), []
         verdict = ""
     else:
         bench = {}
         if with_benchmark:
-            pairs = list(df[["交易日期", "卖出日期"]].drop_duplicates().itertuples(index=False, name=None))
-            bench = fetch_benchmark(pairs)
+            if "卖出日期" in df.columns:
+                pairs = list(df[["交易日期", "卖出日期"]].drop_duplicates().itertuples(index=False, name=None))
+                bench = fetch_benchmark(pairs)
+            else:
+                logger.warning("检测到老口径账本，已跳过基准对比")
         daily = daily_stats(df, bench)
         buckets = bucket_stats(df)
         ic = factor_ic(df, sn)
