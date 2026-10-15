@@ -38,7 +38,8 @@ API_SECRET_KEY = os.environ.get("API_SECRET_KEY", "").strip()
 app = FastAPI(
     title="A-Share Quant Engine Microservice",
     description="A股盘后微观订单流选股、POC密集峰识别、09:25集合竞价狙击与真实成本向前纸面交易跟踪微服务",
-    version="1.1.0"
+    version="1.1.0",
+    docs_url=None,  # 禁用默认 Swagger UI，使用自定义文档页
 )
 
 # 允许跨域（注：当 allow_origins 为通配符 ["*"] 时，allow_credentials 必须为 False）
@@ -53,7 +54,7 @@ app.add_middleware(
 # ---------- 请求限流中间件 (按 IP 滑动窗口，返回标准 429) ----------
 import time
 from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, HTMLResponse
 
 RATE_LIMIT = int(os.environ.get("API_RATE_LIMIT_PER_MIN", 100))
 _WINDOW_SECONDS = 60
@@ -139,6 +140,14 @@ app.include_router(build_panel_router(project_root, verify_api_auth, lambda: boo
 @app.get("/readyz", include_in_schema=False)
 def readyz():
     return Response(status_code=204)
+
+
+@app.get("/docs", include_in_schema=False, response_class=HTMLResponse)
+def custom_docs():
+    docs_file = project_root / "src" / "api_docs.html"
+    if not docs_file.exists():
+        raise HTTPException(status_code=404, detail="API 文档页面不存在")
+    return HTMLResponse(content=docs_file.read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
 
 
 # ---------- Pydantic 响应模型 ----------

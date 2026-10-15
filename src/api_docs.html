@@ -1,0 +1,1223 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A股量化交易引擎 · API 控制台与接口中心</title>
+<style>
+:root {
+  --bg: #090d16;
+  --bg-card: #0f172a;
+  --bg-card-hover: #131d35;
+  --bg-subtle: #1e293b;
+  --line: #1e293b;
+  --line-light: #334155;
+  --text: #f1f5f9;
+  --text-muted: #94a3b8;
+  --text-dim: #64748b;
+  --pri: #3b82f6;
+  --pri-hover: #2563eb;
+  --pri-glow: rgba(59, 130, 246, 0.25);
+  --green: #10b981;
+  --green-bg: rgba(16, 185, 129, 0.12);
+  --amber: #f59e0b;
+  --amber-bg: rgba(245, 158, 11, 0.12);
+  --red: #ef4444;
+  --red-bg: rgba(239, 68, 68, 0.12);
+  --cyan: #06b6d4;
+  --purple: #8b5cf6;
+  --mono: ui-monospace, "SF Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+  --radius-lg: 14px;
+  --radius-md: 10px;
+  --radius-sm: 6px;
+  --shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5), 0 8px 10px -6px rgba(0, 0, 0, 0.5);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 顶部导航条 */
+header {
+  background: linear-gradient(180deg, #0f172a 0%, #090d16 100%);
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  backdrop-filter: blur(12px);
+}
+.header-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 14px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+.brand-group {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.brand-logo {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-weight: 800;
+  font-size: 18px;
+  box-shadow: 0 0 15px rgba(59, 130, 246, 0.4);
+}
+.brand-title h1 {
+  font-size: 16px;
+  font-weight: 700;
+  color: #fff;
+  letter-spacing: -0.2px;
+}
+.brand-title p {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.nav-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: all 0.2s ease;
+  border: 1px solid transparent;
+}
+.nav-tab-btn.active {
+  background: var(--bg-subtle);
+  border-color: var(--line-light);
+  color: #fff;
+}
+.nav-tab-btn.highlight {
+  background: linear-gradient(135deg, var(--pri), #1d4ed8);
+  color: #fff;
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.35);
+}
+.nav-tab-btn.highlight:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.45);
+}
+.nav-tab-btn.ghost {
+  color: var(--text-muted);
+  border-color: var(--line);
+}
+.nav-tab-btn.ghost:hover {
+  color: #fff;
+  border-color: var(--line-light);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.25);
+  color: var(--green);
+  font-size: 12px;
+  font-weight: 500;
+}
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 8px var(--green);
+  animation: pulse 2s infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.6; transform: scale(0.9); }
+}
+
+/* 主容器 */
+.main-wrapper {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+/* 顶部导流横幅 (极显眼提示) */
+.switch-banner {
+  background: linear-gradient(135deg, rgba(30, 41, 59, 0.8) 0%, rgba(15, 23, 42, 0.9) 100%);
+  border: 1px solid rgba(59, 130, 246, 0.3);
+  border-radius: var(--radius-lg);
+  padding: 16px 20px;
+  margin-bottom: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+}
+.sb-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sb-tag {
+  background: var(--pri-glow);
+  color: var(--pri);
+  border: 1px solid rgba(59, 130, 246, 0.3);
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.sb-title {
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.sb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: linear-gradient(135deg, var(--pri), #1d4ed8);
+  color: #fff;
+  text-decoration: none;
+  padding: 8px 18px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  font-weight: 600;
+  transition: all 0.2s;
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.3);
+}
+.sb-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 16px rgba(37, 99, 235, 0.45);
+}
+
+/* 授权与过滤卡片 */
+.control-bar {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+@media (max-width: 800px) {
+  .control-bar { grid-template-columns: 1fr; }
+}
+
+.auth-box {
+  background: var(--bg-card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 16px 20px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.auth-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 13px;
+  color: #fff;
+  white-space: nowrap;
+}
+.auth-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 240px;
+}
+.auth-input-wrap input {
+  width: 100%;
+  padding: 9px 36px 9px 12px;
+  border-radius: var(--radius-sm);
+  background: #090d16;
+  border: 1px solid var(--line-light);
+  color: #fff;
+  font-family: var(--mono);
+  font-size: 13px;
+  outline: none;
+  transition: all 0.2s;
+}
+.auth-input-wrap input:focus {
+  border-color: var(--pri);
+  box-shadow: 0 0 0 2px var(--pri-glow);
+}
+.auth-eye {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 4px;
+}
+.auth-tip {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.search-box {
+  background: var(--bg-card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 16px 20px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 280px;
+}
+.search-box input {
+  flex: 1;
+  background: #090d16;
+  border: 1px solid var(--line-light);
+  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+  color: #fff;
+  font-size: 13px;
+  outline: none;
+}
+.search-box input:focus {
+  border-color: var(--pri);
+  box-shadow: 0 0 0 2px var(--pri-glow);
+}
+
+/* 分组标题 */
+.category-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #fff;
+  margin: 32px 0 14px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.category-title .cat-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-weight: normal;
+}
+
+/* 接口卡片 */
+.endpoint-card {
+  background: var(--bg-card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  margin-bottom: 14px;
+  overflow: hidden;
+  transition: all 0.2s ease;
+}
+.endpoint-card:hover {
+  border-color: var(--line-light);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+}
+.endpoint-header {
+  padding: 16px 20px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  user-select: none;
+  background: transparent;
+  transition: background 0.15s;
+}
+.endpoint-header:hover {
+  background: var(--bg-card-hover);
+}
+.method-tag {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  letter-spacing: 0.5px;
+  min-width: 58px;
+  text-align: center;
+}
+.method-tag.GET {
+  background: var(--green-bg);
+  color: var(--green);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+}
+.method-tag.POST {
+  background: var(--amber-bg);
+  color: var(--amber);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+.ep-url {
+  font-family: var(--mono);
+  font-size: 14px;
+  font-weight: 600;
+  color: #fff;
+}
+.ep-summary {
+  color: var(--text-muted);
+  font-size: 13px;
+  margin-left: auto;
+  text-align: right;
+}
+.ep-arrow {
+  color: var(--text-dim);
+  font-size: 16px;
+  transition: transform 0.2s ease;
+  margin-left: 8px;
+}
+.endpoint-card.active .ep-arrow {
+  transform: rotate(90deg);
+}
+
+/* 展开主体 */
+.endpoint-body {
+  display: none;
+  border-top: 1px solid var(--line);
+  padding: 20px;
+  background: #0b1120;
+}
+.endpoint-card.active .endpoint-body {
+  display: block;
+}
+
+.ep-doc {
+  color: var(--text-muted);
+  font-size: 13.5px;
+  line-height: 1.7;
+  margin-bottom: 20px;
+  background: var(--bg-card);
+  padding: 14px 18px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+}
+.ep-doc strong {
+  color: #fff;
+}
+.ep-doc code {
+  font-family: var(--mono);
+  background: rgba(0, 0, 0, 0.4);
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: var(--cyan);
+  font-size: 12.5px;
+}
+
+/* 参数表格 */
+.param-table-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  margin-bottom: 10px;
+}
+.param-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 20px;
+}
+.param-table th {
+  text-align: left;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+  border-bottom: 1px solid var(--line);
+}
+.param-table td {
+  padding: 10px 12px;
+  font-size: 13px;
+  border-bottom: 1px solid rgba(30, 41, 59, 0.6);
+}
+.p-name { font-family: var(--mono); color: var(--cyan); font-weight: 600; }
+.p-type { font-family: var(--mono); color: var(--purple); font-size: 12px; }
+.p-req { font-size: 11px; padding: 2px 6px; border-radius: 4px; font-weight: 600; }
+.p-req.yes { background: var(--red-bg); color: var(--red); }
+.p-req.no { background: var(--bg-subtle); color: var(--text-dim); }
+
+/* 在线调试控制台 */
+.tester-box {
+  background: var(--bg-card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 18px;
+}
+.tester-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.tester-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.input-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.input-row label {
+  min-width: 110px;
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.input-row input {
+  flex: 1;
+  min-width: 200px;
+  background: #090d16;
+  border: 1px solid var(--line-light);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  color: #fff;
+  font-family: var(--mono);
+  font-size: 13px;
+  outline: none;
+}
+.input-row input:focus {
+  border-color: var(--pri);
+  box-shadow: 0 0 0 2px var(--pri-glow);
+}
+.preset-chips {
+  display: flex;
+  gap: 6px;
+}
+.chip {
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-family: var(--mono);
+  padding: 3px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.chip:hover {
+  border-color: var(--pri);
+  color: var(--pri);
+}
+
+.send-btn {
+  padding: 9px 22px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(135deg, var(--pri), var(--pri-hover));
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.2s;
+  box-shadow: 0 2px 10px var(--pri-glow);
+}
+.send-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px var(--pri-glow);
+}
+.send-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* 响应结果展示区 */
+.res-container {
+  margin-top: 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  display: none;
+}
+.res-meta {
+  background: #090d16;
+  padding: 8px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.res-code {
+  font-family: var(--mono);
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+.res-code.ok { background: var(--green-bg); color: var(--green); }
+.res-code.err { background: var(--red-bg); color: var(--red); }
+.res-time { font-family: var(--mono); color: var(--text-dim); }
+.copy-res-btn {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.copy-res-btn:hover { color: #fff; background: var(--bg-subtle); }
+
+.res-body {
+  background: #070a12;
+  padding: 16px;
+  max-height: 400px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* JSON 高亮 */
+.jk { color: var(--cyan); }
+.js { color: #86efac; }
+.jn { color: #fde047; }
+.jb { color: #c084fc; }
+.jnull { color: var(--text-dim); }
+
+/* 页脚 */
+footer {
+  max-width: 1200px;
+  margin: 40px auto 60px;
+  padding: 20px 24px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+footer a { color: var(--pri); text-decoration: none; }
+footer a:hover { text-decoration: underline; }
+
+/* 旋转加载器 */
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 0.6s linear infinite;
+  display: inline-block;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+
+<!-- 顶部导航 -->
+<header>
+  <div class="header-inner">
+    <div class="brand-group">
+      <div class="brand-logo">A</div>
+      <div class="brand-title">
+        <h1>A股量化引擎 · API 控制中心</h1>
+        <p>Microservice & Agent Tool Hub</p>
+      </div>
+    </div>
+
+    <div class="nav-actions">
+      <div class="status-badge" id="srvStatus"><span class="status-dot"></span>服务就绪</div>
+      <a href="/panel" class="nav-tab-btn highlight" id="navPanelBtn">📊 量化运维面板</a>
+      <a href="/openapi.json" target="_blank" class="nav-tab-btn ghost">{ } OpenAPI Schema</a>
+      <a href="/redoc" target="_blank" class="nav-tab-btn ghost">ReDoc</a>
+    </div>
+  </div>
+</header>
+
+<div class="main-wrapper">
+
+  <!-- 提示横幅 (引导去面板) -->
+  <div class="switch-banner">
+    <div class="sb-left">
+      <span class="sb-tag">操作指南</span>
+      <span class="sb-title">需要一键触发盘后选股、09:25 竞价打分、T+1 账本结算或查看可视化看板？</span>
+    </div>
+    <a href="/panel" class="sb-btn" id="bannerPanelLink">进入「量化运维操作面板」➔</a>
+  </div>
+
+  <!-- 授权与接口过滤栏 -->
+  <div class="control-bar">
+    <div class="auth-box">
+      <div class="auth-label">🔐 API 鉴权配置</div>
+      <div class="auth-input-wrap">
+        <input type="password" id="globalApiKey" placeholder="输入 API_SECRET_KEY 自动保存">
+        <button class="auth-eye" id="toggleKeyVisibility" title="显示/隐藏密钥">👁</button>
+      </div>
+      <div class="auth-tip">带密钥访问免填：<code>/docs?key=YOUR_KEY</code></div>
+    </div>
+
+    <div class="search-box">
+      <span>🔍</span>
+      <input type="text" id="apiSearch" placeholder="搜索接口路径或功能关键词…">
+    </div>
+  </div>
+
+  <!-- 分组一：核心交易决断与算法 -->
+  <div class="category-title">
+    <span>⚡ 核心量化决断与计算</span>
+    <span class="cat-pill">智能体优先调用</span>
+  </div>
+
+  <!-- GET /api/snipe -->
+  <div class="endpoint-card" data-kw="snipe 竞价 决断 打分 集合竞价 09:25 买点">
+    <div class="endpoint-header" onclick="toggleCard(this)">
+      <span class="method-tag GET">GET</span>
+      <span class="ep-url">/api/snipe</span>
+      <span class="ep-summary">09:25 集合竞价狙击决断 (得分子 >= 75 为强买点)</span>
+      <span class="ep-arrow">›</span>
+    </div>
+    <div class="endpoint-body">
+      <div class="ep-doc">
+        <strong>业务逻辑与智能体调用：</strong><br>
+        在每个交易日 09:25:03 抓取观察池内股票的腾讯竞价快照，并计算三大决断因子：<br>
+        1. <strong>POC 突破</strong>：开盘价是否有效站上昨日成交量密集峰（POC）上沿；<br>
+        2. <strong>大单抢筹金额</strong>：竞价成交额是否突破设定阈值（主板 ≥ 1500万，创业/科创 ≥ 800万）；<br>
+        3. <strong>良性高开区间</strong>：高开幅度处于 1.0% ~ 4.5% 黄金区间。<br>
+        <strong>最终竞价得分 ≥ 75</strong> 即标记为确定性极高的竞价抢筹买点。
+      </div>
+
+      <div class="param-table-title">请求参数 (Query)</div>
+      <table class="param-table">
+        <tr><th>参数名</th><th>类型</th><th>必填</th><th>说明</th></tr>
+        <tr><td><span class="p-name">pool_date</span></td><td><span class="p-type">string</span></td><td><span class="p-req no">可选</span></td><td>指定历史池日期 (如 <code>20261012</code>)，默认自动载入最新股票池</td></tr>
+      </table>
+
+      <div class="tester-box">
+        <div class="tester-header">
+          <div class="tester-title">⚡ 在线测试与实时调试</div>
+          <div class="preset-chips">
+            <span class="chip" onclick="fillParam(this, 'pool_date', '')">使用最新池</span>
+            <span class="chip" onclick="fillParam(this, 'pool_date', getTodayStr())">填入今日</span>
+          </div>
+        </div>
+        <div class="input-row">
+          <label>pool_date:</label>
+          <input type="text" data-p="pool_date" placeholder="8 位数字，留空表示读取最新">
+        </div>
+        <button class="send-btn" onclick="execApi(this, 'GET', '/api/snipe')">发送请求</button>
+        <div class="res-container">
+          <div class="res-meta">
+            <div><span class="res-code"></span> <span class="res-time"></span></div>
+            <button class="copy-res-btn" onclick="copyResult(this)">复制结果</button>
+          </div>
+          <div class="res-body"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- GET /api/stock/{code} -->
+  <div class="endpoint-card" data-kw="stock 单票 订单流 筹码 POC 突破 诊断 实时">
+    <div class="endpoint-header" onclick="toggleCard(this)">
+      <span class="method-tag GET">GET</span>
+      <span class="ep-url">/api/stock/{code}</span>
+      <span class="ep-summary">实时单票微观订单流 & POC 筹码密集峰分析</span>
+      <span class="ep-arrow">›</span>
+    </div>
+    <div class="endpoint-body">
+      <div class="ep-doc">
+        <strong>接口能力：</strong><br>
+        拉取单只 A 股日内逐笔交易明细（Tick），实时计算量价分布（VBP），精准定位 POC 筹码密集峰最高价，并评估主动扫盘买入比、大单集中度以及是否突破关键位。
+      </div>
+
+      <div class="param-table-title">路径与请求参数</div>
+      <table class="param-table">
+        <tr><th>参数名</th><th>位置</th><th>类型</th><th>必填</th><th>说明</th></tr>
+        <tr><td><span class="p-name">code</span></td><td>Path</td><td><span class="p-type">string</span></td><td><span class="p-req yes">必填</span></td><td>6 位股票代码（如 <code>600519</code>, <code>300308</code>, <code>000001</code>）</td></tr>
+        <tr><td><span class="p-name">market_cap</span></td><td>Query</td><td><span class="p-type">number</span></td><td><span class="p-req no">可选</span></td><td>流通市值(元)，用于自适应判定大单扫货门槛</td></tr>
+      </table>
+
+      <div class="tester-box">
+        <div class="tester-header">
+          <div class="tester-title">⚡ 在线测试与实时调试</div>
+          <div class="preset-chips">
+            <span class="chip" onclick="fillParam(this, 'code', '600519')">贵州茅台 (600519)</span>
+            <span class="chip" onclick="fillParam(this, 'code', '300308')">中际旭创 (300308)</span>
+            <span class="chip" onclick="fillParam(this, 'code', '000001')">平安银行 (000001)</span>
+          </div>
+        </div>
+        <div class="input-row">
+          <label>code (Path):</label>
+          <input type="text" data-p="code" value="600519" placeholder="6 位股票代码">
+        </div>
+        <div class="input-row">
+          <label>market_cap:</label>
+          <input type="text" data-p="market_cap" placeholder="可选，流通市值">
+        </div>
+        <button class="send-btn" onclick="execApi(this, 'GET', '/api/stock/{code}')">发送请求</button>
+        <div class="res-container">
+          <div class="res-meta">
+            <div><span class="res-code"></span> <span class="res-time"></span></div>
+            <button class="copy-res-btn" onclick="copyResult(this)">复制结果</button>
+          </div>
+          <div class="res-body"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- POST /api/screen -->
+  <div class="endpoint-card" data-kw="screen 选股 盘后 扫描 观察池">
+    <div class="endpoint-header" onclick="toggleCard(this)">
+      <span class="method-tag POST">POST</span>
+      <span class="ep-url">/api/screen</span>
+      <span class="ep-summary">触发盘后全市场微观订单流选股 (后台异步任务)</span>
+      <span class="ep-arrow">›</span>
+    </div>
+    <div class="endpoint-body">
+      <div class="ep-doc">
+        <strong>说明：</strong>全市场扫描涨幅 2%~9.5% 标的，逐笔清洗订单流并生成明日观察池。由于计算量较大，接口立即返回任务启动状态并在后台执行，通过 <code>GET /api/screen/status</code> 查询进度。
+      </div>
+
+      <div class="tester-box">
+        <div class="tester-header">
+          <div class="tester-title">⚡ 在线测试与实时调试</div>
+        </div>
+        <button class="send-btn" onclick="execApi(this, 'POST', '/api/screen')">触发选股任务</button>
+        <div class="res-container">
+          <div class="res-meta">
+            <div><span class="res-code"></span> <span class="res-time"></span></div>
+            <button class="copy-res-btn" onclick="copyResult(this)">复制结果</button>
+          </div>
+          <div class="res-body"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- GET /api/screen/status -->
+  <div class="endpoint-card" data-kw="screen status 选股状态 运行中 进度">
+    <div class="endpoint-header" onclick="toggleCard(this)">
+      <span class="method-tag GET">GET</span>
+      <span class="ep-url">/api/screen/status</span>
+      <span class="ep-summary">查询盘后选股任务运行状态</span>
+      <span class="ep-arrow">›</span>
+    </div>
+    <div class="endpoint-body">
+      <div class="ep-doc">
+        查询选股后台线程是否仍在运行、上一次执行的耗时、启动时间及结果信息。
+      </div>
+      <div class="tester-box">
+        <button class="send-btn" onclick="execApi(this, 'GET', '/api/screen/status')">查询状态</button>
+        <div class="res-container">
+          <div class="res-meta">
+            <div><span class="res-code"></span> <span class="res-time"></span></div>
+            <button class="copy-res-btn" onclick="copyResult(this)">复制结果</button>
+          </div>
+          <div class="res-body"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 分组二：股票池与历史管理 -->
+  <div class="category-title">
+    <span>🎯 股票池数据资产</span>
+    <span class="cat-pill">数据查询</span>
+  </div>
+
+  <!-- GET /api/pool/latest -->
+  <div class="endpoint-card" data-kw="pool latest 最新股票池 观察池 因子">
+    <div class="endpoint-header" onclick="toggleCard(this)">
+      <span class="method-tag GET">GET</span>
+      <span class="ep-url">/api/pool/latest</span>
+      <span class="ep-summary">获取最新候选股票池 (含 POC 上沿价、大单比等因子)</span>
+      <span class="ep-arrow">›</span>
+    </div>
+    <div class="endpoint-body">
+      <div class="ep-doc">
+        返回最近一次选股生成的股票池明细，包含股票代码、名称、昨日收盘、POC密集峰上沿价格、主动买入比、大单扫货金额等核心因子。
+      </div>
+      <div class="tester-box">
+        <button class="send-btn" onclick="execApi(this, 'GET', '/api/pool/latest')">获取最新池</button>
+        <div class="res-container">
+          <div class="res-meta">
+            <div><span class="res-code"></span> <span class="res-time"></span></div>
+            <button class="copy-res-btn" onclick="copyResult(this)">复制结果</button>
+          </div>
+          <div class="res-body"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- GET /api/pool/history -->
+  <div class="endpoint-card" data-kw="pool history 历史池 归档 日期列表">
+    <div class="endpoint-header" onclick="toggleCard(this)">
+      <span class="method-tag GET">GET</span>
+      <span class="ep-url">/api/pool/history</span>
+      <span class="ep-summary">列出所有归档的历史股票池交易日期</span>
+      <span class="ep-arrow">›</span>
+    </div>
+    <div class="endpoint-body">
+      <div class="ep-doc">
+        返回按交易日归档的所有历史股票池日期列表（如 <code>20261010</code>, <code>20261011</code> 等）。
+      </div>
+      <div class="tester-box">
+        <button class="send-btn" onclick="execApi(this, 'GET', '/api/pool/history')">获取历史日期</button>
+        <div class="res-container">
+          <div class="res-meta">
+            <div><span class="res-code"></span> <span class="res-time"></span></div>
+            <button class="copy-res-btn" onclick="copyResult(this)">复制结果</button>
+          </div>
+          <div class="res-body"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- GET /api/pool/history/{pool_date} -->
+  <div class="endpoint-card" data-kw="pool history date 指定日期 历史股票池">
+    <div class="endpoint-header" onclick="toggleCard(this)">
+      <span class="method-tag GET">GET</span>
+      <span class="ep-url">/api/pool/history/{pool_date}</span>
+      <span class="ep-summary">获取指定日期的历史股票池</span>
+      <span class="ep-arrow">›</span>
+    </div>
+    <div class="endpoint-body">
+      <div class="ep-doc">
+        输入 8 位日期参数，获取该交易日盘后选出的观察池完整记录。
+      </div>
+      <div class="param-table-title">路径参数</div>
+      <table class="param-table">
+        <tr><th>参数名</th><th>类型</th><th>必填</th><th>说明</th></tr>
+        <tr><td><span class="p-name">pool_date</span></td><td><span class="p-type">string</span></td><td><span class="p-req yes">必填</span></td><td>8 位数字，如 <code>20261012</code></td></tr>
+      </table>
+      <div class="tester-box">
+        <div class="input-row">
+          <label>pool_date:</label>
+          <input type="text" data-p="pool_date" value="20261012" placeholder="如 20261012">
+        </div>
+        <button class="send-btn" onclick="execApi(this, 'GET', '/api/pool/history/{pool_date}')">发送请求</button>
+        <div class="res-container">
+          <div class="res-meta">
+            <div><span class="res-code"></span> <span class="res-time"></span></div>
+            <button class="copy-res-btn" onclick="copyResult(this)">复制结果</button>
+          </div>
+          <div class="res-body"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 分组三：纸面交易与回测 -->
+  <div class="category-title">
+    <span>📈 纸面交易与策略跟踪</span>
+    <span class="cat-pill">回测与真实账本</span>
+  </div>
+
+  <!-- GET /api/trade/ledger -->
+  <div class="endpoint-card" data-kw="trade ledger 纸面交易 结算账本 收益率 手续费 滑点">
+    <div class="endpoint-header" onclick="toggleCard(this)">
+      <span class="method-tag GET">GET</span>
+      <span class="ep-url">/api/trade/ledger</span>
+      <span class="ep-summary">查看向前纸面交易历史结算总账本</span>
+      <span class="ep-arrow">›</span>
+    </div>
+    <div class="endpoint-body">
+      <div class="ep-doc">
+        <strong>账本规则：</strong><br>
+        对 09:25 竞价得分 ≥ 75 标的在 T 日 09:32–09:36 进行分钟线 VWAP 模拟买入，并在 T+1 日 15:00 收盘卖出。<br>
+        <strong>严格扣除经手费、印花税、佣金与滑点成本</strong>（单边千分之一至万分之五），返回真实扣费后的净收益率。
+      </div>
+      <div class="tester-box">
+        <button class="send-btn" onclick="execApi(this, 'GET', '/api/trade/ledger')">读取结算账本</button>
+        <div class="res-container">
+          <div class="res-meta">
+            <div><span class="res-code"></span> <span class="res-time"></span></div>
+            <button class="copy-res-btn" onclick="copyResult(this)">复制结果</button>
+          </div>
+          <div class="res-body"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 分组四：系统状态 -->
+  <div class="category-title">
+    <span>⚙️ 系统基础接口</span>
+    <span class="cat-pill">通用与健康</span>
+  </div>
+
+  <!-- GET / -->
+  <div class="endpoint-card" data-kw="root health status 健康检查 服务状态 版本">
+    <div class="endpoint-header" onclick="toggleCard(this)">
+      <span class="method-tag GET">GET</span>
+      <span class="ep-url">/</span>
+      <span class="ep-summary">服务健康检查、状态与所有端点一览 (无需鉴权)</span>
+      <span class="ep-arrow">›</span>
+    </div>
+    <div class="endpoint-body">
+      <div class="ep-doc">
+        服务健康探针，返回当前微服务在线状态、版本号、鉴权开关状态、服务器当前北京时间与主要端点导航。
+      </div>
+      <div class="tester-box">
+        <button class="send-btn" onclick="execApi(this, 'GET', '/', true)">自检请求 (免鉴权)</button>
+        <div class="res-container">
+          <div class="res-meta">
+            <div><span class="res-code"></span> <span class="res-time"></span></div>
+            <button class="copy-res-btn" onclick="copyResult(this)">复制结果</button>
+          </div>
+          <div class="res-body"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<footer>
+  <div>A股微观订单流 & 集合竞价狙击量化引擎 · v1.1.0</div>
+  <div>
+    <a href="/panel">进入运维操作面板</a> · 
+    <a href="/openapi.json" target="_blank">OpenAPI 协议</a> · 
+    <a href="/docs">返回文档顶部 ↑</a>
+  </div>
+</footer>
+
+<script>
+// 1. 密钥管理与自动同步
+const keyInput = document.getElementById('globalApiKey');
+const eyeBtn = document.getElementById('toggleKeyVisibility');
+const bannerLink = document.getElementById('bannerPanelLink');
+const navPanelBtn = document.getElementById('navPanelBtn');
+
+// 读取 URL 中的 key 参数或 LocalStorage
+const urlParams = new URLSearchParams(window.location.search);
+const paramKey = urlParams.get('key');
+if (paramKey) {
+  keyInput.value = paramKey;
+  localStorage.setItem('quant_api_key', paramKey);
+} else {
+  const cached = localStorage.getItem('quant_api_key');
+  if (cached) keyInput.value = cached;
+}
+
+function updatePanelLinks() {
+  const k = keyInput.value.trim();
+  const dest = k ? `/panel?key=${encodeURIComponent(k)}` : '/panel';
+  bannerLink.href = dest;
+  navPanelBtn.href = dest;
+}
+updatePanelLinks();
+
+keyInput.addEventListener('input', () => {
+  localStorage.setItem('quant_api_key', keyInput.value.trim());
+  updatePanelLinks();
+});
+
+eyeBtn.addEventListener('click', () => {
+  keyInput.type = keyInput.type === 'password' ? 'text' : 'password';
+});
+
+// 2. 服务健康状态检查
+async function pingServer() {
+  const badge = document.getElementById('srvStatus');
+  try {
+    const res = await fetch('/', { signal: AbortSignal.timeout(4000) });
+    if (res.ok) {
+      const data = await res.json();
+      badge.innerHTML = `<span class="status-dot"></span>v${data.version || '1.1.0'} 在线`;
+      badge.style.color = 'var(--green)';
+      badge.style.borderColor = 'rgba(16, 185, 129, 0.25)';
+    } else {
+      throw new Error();
+    }
+  } catch (e) {
+    badge.innerHTML = `<span class="status-dot" style="background:var(--red);box-shadow:0 0 8px var(--red)"></span>未连通`;
+    badge.style.color = 'var(--red)';
+    badge.style.borderColor = 'rgba(239, 68, 68, 0.25)';
+  }
+}
+pingServer();
+
+// 3. 卡片折叠切换
+function toggleCard(headerEl) {
+  const card = headerEl.closest('.endpoint-card');
+  card.classList.toggle('active');
+}
+
+// 4. 实时搜索过滤
+const searchInput = document.getElementById('apiSearch');
+searchInput.addEventListener('input', (e) => {
+  const q = e.target.value.toLowerCase().trim();
+  document.querySelectorAll('.endpoint-card').forEach(card => {
+    const kw = (card.dataset.kw || '').toLowerCase();
+    const url = card.querySelector('.ep-url').textContent.toLowerCase();
+    const sum = card.querySelector('.ep-summary').textContent.toLowerCase();
+    if (!q || kw.includes(q) || url.includes(q) || sum.includes(q)) {
+      card.style.display = 'block';
+    } else {
+      card.style.display = 'none';
+    }
+  });
+});
+
+// 5. 辅助工具函数
+function getTodayStr() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}${m}${day}`;
+}
+
+function fillParam(btn, name, val) {
+  const box = btn.closest('.tester-box');
+  const inp = box.querySelector(`[data-p="${name}"]`);
+  if (inp) inp.value = val;
+}
+
+// 6. JSON 语法高亮
+function syntaxHighlight(json) {
+  if (typeof json !== 'string') {
+    json = JSON.stringify(json, undefined, 2);
+  }
+  json = json.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return json.replace(/("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g, function (match) {
+    let cls = 'jn';
+    if (/^"/.test(match)) {
+      if (/:$/.test(match)) {
+        cls = 'jk';
+      } else {
+        cls = 'js';
+      }
+    } else if (/true|false/.test(match)) {
+      cls = 'jb';
+    } else if (/null/.test(match)) {
+      cls = 'jnull';
+    }
+    return '<span class="' + cls + '">' + match + '</span>';
+  });
+}
+
+// 7. 发送 API 测试请求
+async function execApi(btn, method, urlTpl, noAuth) {
+  const box = btn.closest('.tester-box');
+  const container = box.querySelector('.res-container');
+  const resCode = box.querySelector('.res-code');
+  const resTime = box.querySelector('.res-time');
+  const resBody = box.querySelector('.res-body');
+
+  const apiKey = keyInput.value.trim();
+  if (!noAuth && !apiKey) {
+    alert('请先在页面顶部输入 API Key，或在 URL 中加入 ?key=您的密钥');
+    keyInput.focus();
+    return;
+  }
+
+  // 搜集并替换 Path 参数 / Query 参数
+  let targetUrl = urlTpl;
+  const queryParts = [];
+
+  box.querySelectorAll('input[data-p]').forEach(inp => {
+    const key = inp.dataset.p;
+    const val = inp.value.trim();
+    if (targetUrl.includes(`{${key}}`)) {
+      targetUrl = targetUrl.replace(`{${key}}`, encodeURIComponent(val));
+    } else if (val) {
+      queryParts.push(`${encodeURIComponent(key)}=${encodeURIComponent(val)}`);
+    }
+  });
+
+  if (queryParts.length > 0) {
+    targetUrl += (targetUrl.includes('?') ? '&' : '?') + queryParts.join('&');
+  }
+
+  btn.disabled = true;
+  const originalText = btn.innerHTML;
+  btn.innerHTML = '<span class="spinner"></span> 正在请求…';
+  container.style.display = 'block';
+  resBody.innerHTML = '<span style="color:var(--text-dim)">正在等待微服务响应…</span>';
+
+  const headers = {};
+  if (!noAuth && apiKey) {
+    headers['X-API-Key'] = apiKey;
+  }
+
+  const startTime = performance.now();
+  try {
+    const res = await fetch(targetUrl, {
+      method: method,
+      headers: headers
+    });
+    const duration = Math.round(performance.now() - startTime);
+
+    resCode.textContent = `${res.status} ${res.statusText}`;
+    resCode.className = res.ok ? 'res-code ok' : 'res-code err';
+    resTime.textContent = `${duration} ms`;
+
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const data = await res.json();
+      resBody.innerHTML = syntaxHighlight(data);
+    } else {
+      const text = await res.text();
+      resBody.textContent = text;
+    }
+  } catch (err) {
+    resCode.textContent = '网络错误';
+    resCode.className = 'res-code err';
+    resTime.textContent = '';
+    resBody.textContent = `请求失败: ${err.message}\n请检查服务器连接或防火墙设置。`;
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = originalText;
+  }
+}
+
+// 8. 复制响应结果
+function copyResult(btn) {
+  const body = btn.closest('.res-container').querySelector('.res-body');
+  navigator.clipboard.writeText(body.innerText).then(() => {
+    const old = btn.textContent;
+    btn.textContent = '已复制！';
+    setTimeout(() => { btn.textContent = old; }, 1500);
+  });
+}
+</script>
+</body>
+</html>
