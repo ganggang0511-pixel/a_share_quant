@@ -73,6 +73,27 @@ class TestDashboard(unittest.TestCase):
         self.assertEqual(ic.loc["竞价高开%", "有效天数"], 2)
         self.assertAlmostEqual(ic.loc["竞价高开%", "平均IC"], 1.0, places=3)
 
+    def test_load_sniper_legacy_fallback_and_default_validity(self):
+        tmp_dir = Path(tempfile.mkdtemp())
+        # 1. 写入老命名文件：缺少"数据有效"列
+        old_sniper = pd.DataFrame([
+            {"代码": "000001", "名称": "平安银行", "竞价得分": 80, "竞价高开%": 1.2}
+        ])
+        old_sniper.to_csv(tmp_dir / "sniper_result_20261012.csv", index=False, encoding="utf-8-sig")
+
+        # 2. 写入新命名文件
+        new_sniper = pd.DataFrame([
+            {"代码": "300308", "名称": "中际旭创", "竞价得分": 90, "竞价高开%": 2.5, "数据有效": True}
+        ])
+        new_sniper.to_csv(tmp_dir / "sniper_result_20261012_exec_20261013.csv", index=False, encoding="utf-8-sig")
+
+        sn = self.db.load_sniper(tmp_dir)
+        self.assertEqual(len(sn), 2)
+        self.assertIn("20261012", sn["交易日期"].values)
+        self.assertIn("20261013", sn["交易日期"].values)
+        # 老文件默认补齐"数据有效"=True
+        self.assertTrue(sn["数据有效"].all())
+
     def test_build_html_offline(self):
         out = self.db.build_dashboard(with_benchmark=False, ledger_path=self.tmp / "ledger.csv",
                                       trade_dir=self.tmp, out_path=self.tmp / "dash.html")
@@ -107,7 +128,9 @@ class TestLegacyLedgerArchival(unittest.TestCase):
         from src import paper_tracker as pt
         self.pt = pt
         self.tmp = Path(tempfile.mkdtemp())
-        self.ledger_path = self.tmp / "paper_trading_ledger.csv"
+        self.trade_dir = self.tmp / "trade"
+        self.trade_dir.mkdir(parents=True, exist_ok=True)
+        self.ledger_path = self.trade_dir / "paper_trading_ledger.csv"
 
     def test_legacy_ledger_archived_and_not_mixed(self):
         # 1. 写入带有 BOM 的老口径文件
@@ -126,7 +149,7 @@ class TestLegacyLedgerArchival(unittest.TestCase):
         self.pt.save_settlement_ledger(new_df, ledger_path=self.ledger_path)
 
         # 3. 验证 legacy 目录存在归档文件，且内容与原始文件完全一致
-        legacy_dir = self.tmp / "legacy"
+        legacy_dir = self.trade_dir / "legacy"
         self.assertTrue(legacy_dir.exists())
         legacy_files = list(legacy_dir.glob("paper_trading_ledger_legacy_*.csv"))
         self.assertEqual(len(legacy_files), 1)
@@ -138,6 +161,34 @@ class TestLegacyLedgerArchival(unittest.TestCase):
         self.assertNotIn("开盘买入价", saved_df.columns)
         self.assertEqual(len(saved_df), 1)
         self.assertEqual(saved_df.iloc[0]["代码"], "000001")
+
+    def test_tracker_fallback_to_legacy_sniper_file(self):
+        # 模拟仅存在老命名 sniper 文件: sniper_result_{trade_date}.csv
+        trade_date = "20261012"
+        legacy_file = self.trade_dir / f"sniper_result_{trade_date}.csv"
+        # 写入老格式（9列，无"数据有效"列）
+        pd.DataFrame([
+            {"代码": "000001", "名称": "平安银行", "昨评分": 75, "昨日POC上沿": 11.0,
+             "开盘价": 11.2, "竞价高开%": 1.8, "竞价金额(万)": 5000, "竞价判定": "达标", "竞价得分": 80}
+        ]).to_csv(legacy_file, index=False, encoding="utf-8-sig")
+
+        with patch.object(self.pt, "TRADE_DIR", self.trade_dir), \
+             patch.object(self.pt, "LEDGER_PATH", self.ledger_path), \
+             patch.object(self.pt, "_get_buy_window_df", return_value=pd.DataFrame()), \
+             patch.object(self.pt, "_vwap_of", return_value=11.2), \
+             patch.object(self.pt, "_get_daily_bar") as mock_bar:
+            # mock T 日与 T+1 日的日线行情
+            mock_bar.side_effect = [
+                {"open": 11.2, "close": 11.5, "high": 11.6, "low": 11.1, "pre_close": 11.0, "source": "东财"},
+                {"open": 11.5, "close": 11.8, "high": 12.0, "low": 11.4, "pre_close": 11.5, "source": "东财"},
+            ]
+            res = self.pt.evaluate_day_settlement(trade_date)
+            self.assertFalse(res.empty)
+            self.assertEqual(res.iloc[0]["代码"], "000001")
+            self.assertEqual(res.iloc[0]["胜负"], "盈利")
+            # 确认账本已写入且包含"卖出日期"
+            saved_df = pd.read_csv(self.ledger_path, dtype=str)
+            self.assertIn("卖出日期", saved_df.columns)
 
 
 class TestRawArchive(unittest.TestCase):

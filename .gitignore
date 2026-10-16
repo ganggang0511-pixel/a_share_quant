@@ -45,3 +45,4 @@ src/watch_pool_latest.csv
 .idea/
 .DS_Store
 Thumbs.db
+MagicMock/

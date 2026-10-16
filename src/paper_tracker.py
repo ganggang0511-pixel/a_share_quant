@@ -289,18 +289,24 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
     TRADE_DIR.mkdir(parents=True, exist_ok=True)
     sniper_file = TRADE_DIR / f"sniper_result_{signal_date}_exec_{trade_date}.csv"
     if not sniper_file.exists():
-        logger.error("未找到竞价决断文件: %s，无法进行结算", sniper_file)
-        raise FileNotFoundError(f"Sniper result file for {trade_date} not found")
+        legacy_sniper_file = TRADE_DIR / f"sniper_result_{trade_date}.csv"
+        if legacy_sniper_file.exists():
+            logger.info("未找到新命名竞价决断文件，回退读取老命名竞价文件: %s", legacy_sniper_file)
+            sniper_file = legacy_sniper_file
+        else:
+            logger.error("未找到竞价决断文件: %s 或 %s，无法进行结算", sniper_file, legacy_sniper_file)
+            raise FileNotFoundError(f"Sniper result file for {trade_date} not found")
 
     sniper_df = pd.read_csv(sniper_file, dtype={"代码": str})
     if sniper_df.empty or "代码" not in sniper_df.columns:
         logger.warning("竞价决断文件为空: %s", sniper_file)
         return pd.DataFrame()
-    if "数据有效" in sniper_df.columns:
-        sniper_df = sniper_df[sniper_df["数据有效"].astype(str).str.lower().isin(["true", "1"])]
-        if sniper_df.empty:
-            logger.warning("竞价决断文件有效数据为空: %s", sniper_file)
-            return pd.DataFrame()
+    if "数据有效" not in sniper_df.columns:
+        sniper_df["数据有效"] = True
+    sniper_df = sniper_df[sniper_df["数据有效"].astype(str).str.lower().isin(["true", "1"])]
+    if sniper_df.empty:
+        logger.warning("竞价决断文件有效数据为空: %s", sniper_file)
+        return pd.DataFrame()
 
     logger.info(
         "结算口径: 买入日=%s(T), 卖出日=%s(T+1), 信号日=%s(T-1)",

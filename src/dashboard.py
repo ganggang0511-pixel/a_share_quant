@@ -69,8 +69,12 @@ def load_ledger(path=None) -> pd.DataFrame:
 
 
 def load_sniper(trade_dir=None) -> pd.DataFrame:
+    p = Path(trade_dir or TRADE_DIR)
     frames = []
-    for f in sorted(Path(trade_dir or TRADE_DIR).glob("sniper_result_*_exec_*.csv")):
+    seen_dates = set()
+
+    # 1. 优先加载新命名口径：sniper_result_{signal_date}_exec_{trade_date}.csv
+    for f in sorted(p.glob("sniper_result_*_exec_*.csv")):
         try:
             s = pd.read_csv(f, dtype={"代码": str})
         except Exception as e:
@@ -78,9 +82,39 @@ def load_sniper(trade_dir=None) -> pd.DataFrame:
             continue
         if s.empty or "代码" not in s.columns:
             continue
-        s["交易日期"] = f.stem.split("_exec_")[-1]
+        trade_date = f.stem.split("_exec_")[-1]
+        s["交易日期"] = trade_date
         s["代码"] = s["代码"].str.zfill(6)
+        if "数据有效" not in s.columns:
+            s["数据有效"] = True
         frames.append(s)
+        seen_dates.add(trade_date)
+
+    # 2. 兼容回退老命名口径：sniper_result_{trade_date}.csv（排除 latest 及已在新口径中存在的日期）
+    import re
+    for f in sorted(p.glob("sniper_result_*.csv")):
+        if "_exec_" in f.stem:
+            continue
+        m = re.match(r"^sniper_result_(\d{8})$", f.stem)
+        if not m:
+            continue
+        trade_date = m.group(1)
+        if trade_date in seen_dates:
+            continue
+        try:
+            s = pd.read_csv(f, dtype={"代码": str})
+        except Exception as e:
+            logger.warning("读取老格式竞价文件 %s 失败: %s", f, e)
+            continue
+        if s.empty or "代码" not in s.columns:
+            continue
+        s["交易日期"] = trade_date
+        s["代码"] = s["代码"].str.zfill(6)
+        if "数据有效" not in s.columns:
+            s["数据有效"] = True
+        frames.append(s)
+        seen_dates.add(trade_date)
+
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
