@@ -14,6 +14,7 @@ AUCTION_PRICE_MIN_PCT = cfg.get("AUCTION_PRICE_MIN_PCT", 0.5)  # %
 AUCTION_PRICE_MAX_PCT = cfg.get("AUCTION_PRICE_MAX_PCT", 3.8)  # %
 WATCH_POOL_FILE = cfg.get("OUTPUT_WATCH_POOL", "watch_pool_latest.csv")
 AUCTION_AMOUNT_RATIO_THRESHOLD = cfg.get("AUCTION_AMOUNT_RATIO_THRESHOLD", 0.01)  # 竞价额占近5日均成交额的比例阈值
+AUCTION_AMOUNT_MAX_RATIO = cfg.get("AUCTION_AMOUNT_MAX_RATIO", 0.10)  # 竞价成交额上限：5日均额的10%
 _LAST_RAW = {"text": ""}  # 最近一次腾讯报价原文，供原始数据存档
 
 @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=5))
@@ -185,31 +186,33 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
             except Exception as e:
                 logger.warning("实时获取历史均额失败 %s: %s", code, e)
 
+        AUCTION_AMOUNT_MAX_RATIO = cfg.get("AUCTION_AMOUNT_MAX_RATIO", 0.10)  # 竞价成交额上限：5日均额的10%
         amt_ratio = amt / avg_amount_wan if avg_amount_wan > 0 else 0.0
-        # 是否在合法抓取窗口内（仅在首次抓取时记录一次）
-        amt_ok = _valid_window and (amt_ratio >= AUCTION_AMOUNT_RATIO_THRESHOLD)
+        amt_ok = _valid_window and (AUCTION_AMOUNT_RATIO_THRESHOLD <= amt_ratio <= AUCTION_AMOUNT_MAX_RATIO)
+        amt_overheat = _valid_window and (amt_ratio > AUCTION_AMOUNT_MAX_RATIO)
 
         if _valid_window:
             if amt_ok:
                 signals.append(f"竞价抢筹达标 (ratio={amt_ratio:.2%})")
+            elif amt_overheat:
+                signals.append(f"竞价天量分歧预警 (ratio={amt_ratio:.2%})")
         else:
             signals.append("抓取时间无效")
-
-
-        # (duplicate signal handling removed)
 
         healthy_gap = AUCTION_PRICE_MIN_PCT <= auction_pct <= AUCTION_PRICE_MAX_PCT
         if healthy_gap:
             signals.append("良性高开区间")
 
-        # 打分（可自行调节权重）
+        # 修正权重：确保必须同时满足【开在POC上方 + 竞价量能合规 + 良性高开区间】才能达到 >= 75 分的强信号线
         score = 0
         if is_above_poc:
-            score += 40
-        if amt_ok:
             score += 35
+        if amt_ok:
+            score += 30
         if healthy_gap:
-            score += 25
+            score += 35
+        elif amt_overheat and auction_pct < 4.0:
+            score -= 20  # 巨量滞涨惩罚
 
         evaluated.append({
             "代码": code,

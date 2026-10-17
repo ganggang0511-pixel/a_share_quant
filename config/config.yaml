@@ -31,6 +31,7 @@ POC_DISTANCE_MAX: 0.05             # 收盘偏离POC上沿最大安全距离
 
 # 09:25 集合竞价决断阈值
 AUCTION_AMOUNT_RATIO_THRESHOLD: 0.01     # 竞价成交额 ÷ 近5日日均成交额 的达标线 (0.01 = 1%)
+AUCTION_AMOUNT_MAX_RATIO: 0.10           # 竞价成交额上限：5日均额的10% (防竞价爆量分歧或出货)
                                         # 真实 09:25 竞价额通常只占日成交额的几个百分点，建议用实盘数据校准
 AUCTION_PRICE_MIN_PCT: 0.5              # 竞价良性高开下沿 %
 AUCTION_PRICE_MAX_PCT: 3.8              # 竞价良性高开上沿 %

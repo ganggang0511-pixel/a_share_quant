@@ -21,11 +21,11 @@ MIN_TURNOVER_PCT = cfg.get("MIN_TURNOVER_PCT", 3.5)
 MAX_TURNOVER_PCT = cfg.get("MAX_TURNOVER_PCT", 20.0)
 MAX_TICK_CANDIDATES = cfg.get("MAX_TICK_CANDIDATES", 40)
 TOP_N = cfg.get("TOP_N", 300)
-# 若在 Windows 上运行，避免多线程导致的 py_mini_racer 崩溃，强制单线程
-if os.name == "nt":
-    MAX_WORKERS = 1
-else:
-    MAX_WORKERS = cfg.get("MAX_WORKERS", 8)
+# 1. 将并发线程数拆分为日线并发与分笔并发
+DAILY_WORKERS = max(1, int(cfg.get("MAX_WORKERS", 8)))
+# Windows 下仅对调用 py_mini_racer 的分笔拉取强制单线程，日线拉取保持多线程并发
+TICK_WORKERS = 1 if os.name == "nt" else DAILY_WORKERS
+MAX_WORKERS = TICK_WORKERS  # 兼容向后引用
 MOMENTUM_DAYS = cfg.get("MOMENTUM_DAYS", 20)
 DAY_RISE_BRAKE_RATIO = cfg.get("DAY_RISE_BRAKE_RATIO", 0.8)
 POC_DISTANCE_MAX = cfg.get("POC_DISTANCE_MAX", 0.05)
@@ -83,10 +83,12 @@ def _fetch_spot(target_count: int = 500) -> pd.DataFrame:
             "trade": "最新价",
             "settlement": "昨收",
             "amount": "成交额",
-            "nmc": "流通市值",
-            "mktcap": "总市值"
+            "nmc": "流通市值_万",
+            "mktcap": "总市值_万"
         }
-        return fallback_df.rename(columns=col_map)
+        fallback_df = fallback_df.rename(columns=col_map)
+        fallback_df["流通市值"] = pd.to_numeric(fallback_df["流通市值_万"], errors="coerce") * 10000
+        return fallback_df
 
 def limit_prices(pre_close, code, name):
     try:
@@ -184,8 +186,8 @@ def get_universe(top_n: int = TOP_N) -> pd.DataFrame:
 def apply_daily_filters(universe: pd.DataFrame) -> pd.DataFrame:
     codes = universe["代码"].tolist()
     semaphore = None
-    if MAX_WORKERS > 0:
-        semaphore = __import__("threading").Semaphore(MAX_WORKERS)
+    if DAILY_WORKERS > 0:
+        semaphore = __import__("threading").Semaphore(DAILY_WORKERS)
 
     def _safe_stats(code):
         if semaphore:
@@ -194,7 +196,7 @@ def apply_daily_filters(universe: pd.DataFrame) -> pd.DataFrame:
         else:
             return _daily_stats(to_tx_symbol(code))
 
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+    with ThreadPoolExecutor(max_workers=DAILY_WORKERS) as pool:
         stats = list(pool.map(_safe_stats, codes))
 
     uni = universe.copy()
@@ -231,31 +233,29 @@ def apply_daily_filters(universe: pd.DataFrame) -> pd.DataFrame:
     selected = healthy_mom.sort_values(by="filter_rank", ascending=False).head(MAX_TICK_CANDIDATES)
     return selected.reset_index(drop=True)
 
-def _calc_hist_sweep_threshold(code: str) -> tuple:
-    """计算该股过去 5 个交易日的历史均额和大单门槛。
-
-    Returns
-    -------
-    (hist_threshold_wan, avg_amount_wan_5d) : (float, float)
-        hist_threshold_wan : 历史 95分位门槛（万元），用于 sweep_ratio
-        avg_amount_wan_5d  : 5日均成交额（万元），用于竞价额比较
-    若获取失败两者均返回 0.0（下游会退回固定门槛）。
-    """
+def _calc_hist_sweep_threshold(code: str, signal_date: str = None, market_cap: float = 0.0) -> tuple:
+    """计算该股过去 5 个交易日的历史均额和合理封顶的大单门槛。"""
     try:
         from datetime import datetime as _dt, timedelta as _td
         import akshare as _ak
-        end_str   = _dt.now().strftime("%Y%m%d")
-        start_str = (_dt.now() - _td(days=35)).strftime("%Y%m%d")
+        end_dt = _dt.strptime(signal_date, "%Y%m%d") if signal_date else _dt.now()
+        end_str = end_dt.strftime("%Y%m%d")
+        start_str = (end_dt - _td(days=35)).strftime("%Y%m%d")
         df = _ak.stock_zh_a_hist(
             symbol=code, period="daily",
             start_date=start_str, end_date=end_str, adjust=""
         )
         if df.empty:
             return 0.0, 0.0
-        recent = df.tail(5)
+        # 若当天盘后运行，剔除信号日当天自身，取此前5日均额（防当日放量自我稀释）
+        hist_df = df[df["日期"].astype(str).str.replace("-", "") < end_str]
+        recent = hist_df.tail(5) if len(hist_df) >= 3 else df.tail(5)
         avg_wan = float(recent["成交额"].astype(float).mean()) / 10000.0
-        # 历史门槛 = 日均成交额 * 0.003（单笔成交约占日成交的 0.3‰）
-        threshold = round(max(avg_wan * 0.003, 5.0), 2)
+        
+        # 动态门槛：按日均成交额的 0.15‰ 计算，但严格限制在合理上下界内（防止百亿成交股门槛飙到几百万）
+        is_large = (market_cap >= 2e10) if market_cap > 0 else False
+        min_cap, max_cap = (30.0, 100.0) if is_large else (15.0, 50.0)
+        threshold = round(min(max(avg_wan * 0.0015, min_cap), max_cap), 2)
         return threshold, round(avg_wan, 1)
     except Exception as e:
         logger.warning("计算历史门槛失败 %s: %s", code, e)
@@ -263,7 +263,7 @@ def _calc_hist_sweep_threshold(code: str) -> tuple:
 
 
 
-def screen_one(row: pd.Series) -> dict:
+def screen_one(row: pd.Series, signal_date: str = None) -> dict:
     code = str(row["代码"]).zfill(6)
     name = row["名称"]
     mv_yi = round(row["流通市值"] / 1e8, 1)
@@ -280,7 +280,9 @@ def screen_one(row: pd.Series) -> dict:
     }
 
     # ---- 预算历史门槛（单次 API 调用同时得到门槛和5日均额） ----
-    hist_threshold_wan, avg_amount_wan_5d = _calc_hist_sweep_threshold(code)
+    hist_threshold_wan, avg_amount_wan_5d = _calc_hist_sweep_threshold(
+        code, signal_date=signal_date, market_cap=float(row.get("流通市值", 0.0) or 0.0)
+    )
     base["历史扫货门槛(万)"] = hist_threshold_wan
     base["5日均额(万)"]      = avg_amount_wan_5d
 
@@ -345,8 +347,8 @@ def main(target_signal_date=None):
     results = []
     completed = 0
     total = len(candidates)
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futures = {pool.submit(screen_one, row): row["名称"] for _, row in candidates.iterrows()}
+    with ThreadPoolExecutor(max_workers=TICK_WORKERS) as pool:
+        futures = {pool.submit(screen_one, row, signal_date): row["名称"] for _, row in candidates.iterrows()}
         for f in as_completed(futures):
             res = f.result()
             results.append(res)
