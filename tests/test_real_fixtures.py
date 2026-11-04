@@ -79,7 +79,8 @@ class TestEastmoneyDaily(unittest.TestCase):
 
     def test_daily_bar_parses_real_columns(self):
         hist = pd.read_csv(HIST_FILE)
-        with patch.object(self.pt, "_fetch_hist_daily", return_value=hist), \
+        with patch.object(self.pt, "query_daily_bar", return_value=None), \
+             patch.object(self.pt, "_fetch_hist_daily", return_value=hist), \
              patch.object(self.pt, "HIST_REQUEST_INTERVAL", 0):
             bar = self.pt._get_daily_bar("sz000001", "20261013")
         r = hist.iloc[0]
@@ -89,7 +90,8 @@ class TestEastmoneyDaily(unittest.TestCase):
 
     def test_daily_bar_falls_back_to_minute(self):
         hist = pd.read_csv(HIST_FILE).iloc[0]
-        with patch.object(self.pt, "_fetch_hist_daily", side_effect=ConnectionError("RemoteDisconnected")), \
+        with patch.object(self.pt, "query_daily_bar", return_value=None), \
+             patch.object(self.pt, "_fetch_hist_daily", side_effect=ConnectionError("RemoteDisconnected")), \
              patch.object(self.pt, "_fetch_minute_raw", return_value=_minute()), \
              patch.object(self.pt, "HIST_REQUEST_INTERVAL", 0):
             bar = self.pt._get_daily_bar("sz000001", "20261013")

@@ -46,7 +46,8 @@ class TestWatchPoolBuilderRules(unittest.TestCase):
             {"日期": "2026-10-13", "成交额": 100000000},
             {"日期": "2026-10-14", "成交额": 5000000000}, # 当天巨量 50亿
         ])
-        with patch("akshare.stock_zh_a_hist", return_value=hist_data):
+        with patch("src.watch_pool_builder.query_avg_amount_wan", return_value=0.0), \
+             patch("akshare.stock_zh_a_hist", return_value=hist_data):
             # 小盘股 (流通市值 50亿 < 200亿)，均额 10000万，0.15‰ 为 15.0万，下界 15.0，上界 50.0
             th_small, avg_wan_small = wpb._calc_hist_sweep_threshold(
                 "000001", signal_date="20261014", market_cap=5e9
