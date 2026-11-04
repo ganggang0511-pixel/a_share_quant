@@ -8,6 +8,7 @@ import pandas as pd
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from . import cfg, logger
+from .local_db import query_avg_amount_wan, estimate_avg_amount_wan
 
 # --------- Configurable thresholds (fallback to defaults) ---------
 AUCTION_PRICE_MIN_PCT = cfg.get("AUCTION_PRICE_MIN_PCT", 0.5)  # %
@@ -166,25 +167,20 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
         # 市值容错与自适应门槛 (支持 流通市值 与 流通市值(亿) 任意一列)
         market_cap = float(row.get("流通市值", 0) or 0)
         if market_cap <= 0 and "流通市值(亿)" in row:
-            market_cap = float(row.get("流通市值(亿)", 0) or 0) * 1e8
-
-        # ---- 优先读取 T-1 选股时预算的历史均额与扫货门槛 ----
+            market_cap = float(row.get("流通市值(亿)", 0) or 0) * 1e8        # ---- 优先读取 T-1 选股时预算的历史均额与扫货门槛 ----
         # 字段"5日均额(万)"和"历史扫货门槛(万)"由 watch_pool_builder.screen_one 写入池子文件
-        # 若旧版池子文件没有该字段，退回实时计算（25只股票 × 1次请求）
+        # 若旧版池子文件没有该字段，优先从本地 astock.db 读取，绝不阻塞网络走外网
         avg_amount_wan = float(row.get("5日均额(万)", 0) or 0)
         if avg_amount_wan <= 0:
-            # fallback：实时取历史均额
             try:
-                from utils.trading_calendar import get_prev_trading_day
                 today_s = datetime.now().strftime("%Y%m%d")
-                end_str = get_prev_trading_day(today_s)
-                start_str = (datetime.now() - timedelta(days=15)).strftime("%Y%m%d")
-                df_hist = ak.stock_zh_a_hist(symbol=code, period="daily",
-                                             start_date=start_str, end_date=end_str, adjust="")
-                if not df_hist.empty:
-                    avg_amount_wan = df_hist.tail(5)["成交额"].astype(float).mean() / 10000.0
+                avg_amount_wan = query_avg_amount_wan(code, signal_date=today_s, n=5)
             except Exception as e:
-                logger.warning("实时获取历史均额失败 %s: %s", code, e)
+                logger.debug("竞价模块本地均额查询失败 %s: %s", code, e)
+
+        # 终极兜底：市值推算，竞价窗口绝不阻塞走外网
+        if avg_amount_wan <= 0 and market_cap > 0:
+            avg_amount_wan = estimate_avg_amount_wan(market_cap)
 
         AUCTION_AMOUNT_MAX_RATIO = cfg.get("AUCTION_AMOUNT_MAX_RATIO", 0.10)  # 竞价成交额上限：5日均额的10%
         amt_ratio = amt / avg_amount_wan if avg_amount_wan > 0 else 0.0

@@ -15,6 +15,8 @@ if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
 from src import cfg, logger
+from src.local_db import query_daily_bar
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
 
 def fetch_tx_close_quotes(symbols: List[str]) -> Dict[str, Dict[str, float]]:
@@ -111,17 +113,24 @@ LEDGER_COLUMNS = [
 _MINUTE_CACHE: Dict[str, pd.DataFrame] = {}
 
 
-@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=6), reraise=True)
+@retry(stop=stop_after_attempt(2), wait=wait_exponential(multiplier=1, min=1, max=3), reraise=True)
 def _fetch_hist_daily(code6: str, trade_date: str) -> pd.DataFrame:
-    """东财日线（实测不稳定，常见 RemoteDisconnected），带 3 次指数退避重试"""
-    return ak.stock_zh_a_hist(symbol=code6, period="daily",
-                              start_date=trade_date, end_date=trade_date, adjust="")
+    """东财日线，带单次 6 秒严格超时和 2 次重试，防止外网断连挂起"""
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(
+            ak.stock_zh_a_hist,
+            symbol=code6, period="daily",
+            start_date=trade_date, end_date=trade_date, adjust="",
+        )
+        return future.result(timeout=6.0)
 
 
-@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=6), reraise=True)
+@retry(stop=stop_after_attempt(2), wait=wait_exponential(multiplier=1, min=1, max=3), reraise=True)
 def _fetch_minute_raw(symbol: str) -> pd.DataFrame:
-    """新浪 1 分钟线；symbol 必须带 sh/sz 前缀。仅保留最近约 8 个交易日。"""
-    return ak.stock_zh_a_minute(symbol=symbol, period="1")
+    """新浪 1 分钟线，带单次 6 秒严格超时和 2 次重试，防止外网断连挂起"""
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(ak.stock_zh_a_minute, symbol=symbol, period="1")
+        return future.result(timeout=6.0)
 
 
 def _get_minute_df(symbol: str) -> pd.DataFrame:
@@ -172,9 +181,19 @@ def _bar_from_minute(symbol: str, trade_date: str) -> dict:
 
 def _get_daily_bar(symbol: str, trade_date: str) -> dict:
     """某日 open/close/high/low/pre_close。
-    优先东财日线（重试 3 次），失败或为空则用分钟线拼日线；两者都失败返回 None。"""
+    1. 优先从本地 SQLite (astock.db) 毫秒级读取
+    2. 本地缺失则走东财日线（带超时防护）
+    3. 失败或为空则用分钟线拼日线；都失败返回 None。
+    """
+    code6 = symbol[-6:]
+    # 1. 本地数据库快速读取
+    bar = query_daily_bar(code6, trade_date)
+    if bar is not None:
+        return bar
+
+    # 2. 东财日线
     try:
-        df = _fetch_hist_daily(symbol[-6:], trade_date)
+        df = _fetch_hist_daily(code6, trade_date)
         if df is not None and not df.empty:
             r = df.iloc[0]
             close = float(r["收盘"])
@@ -183,7 +202,6 @@ def _get_daily_bar(symbol: str, trade_date: str) -> dict:
                 "close": close,
                 "high": float(r["最高"]),
                 "low": float(r["最低"]),
-                # stock_zh_a_hist 没有「昨收」列；adjust="" 时 涨跌额 相对交易所除权参考价
                 "pre_close": round(close - float(r["涨跌额"]), 2),
                 "source": "东财",
             }
@@ -191,9 +209,11 @@ def _get_daily_bar(symbol: str, trade_date: str) -> dict:
         logger.warning("东财日线失败 %s %s（已重试），改用分钟线拼日线: %s", symbol, trade_date, e)
     finally:
         time.sleep(HIST_REQUEST_INTERVAL)
+
+    # 3. 分钟线拼日线
     bar = _bar_from_minute(symbol, trade_date)
     if bar is None:
-        logger.warning("日线获取失败 %s %s：东财与分钟线均不可用", symbol, trade_date)
+        logger.warning("日线获取失败 %s %s：本地库、东财与分钟线均不可用", symbol, trade_date)
     return bar
 
 
