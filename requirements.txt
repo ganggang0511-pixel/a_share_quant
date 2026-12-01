@@ -1,5 +1,5 @@
 # requirements.txt
-akshare>=1.5.0
+akshare>=1.5.0,<1.20.45  # pin: 1.20.45 renamed stock_zh_a_hist/stock_zh_a_spot/tool_trade_date_hist_sina
 pandas>=2.2.0
 pyarrow>=14.0.0
 numpy>=1.26.0
