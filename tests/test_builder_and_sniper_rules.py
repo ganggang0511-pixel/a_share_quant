@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest.mock import patch, MagicMock
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from src import watch_pool_builder as wpb
 from src import auction_sniper as asp
@@ -162,6 +162,37 @@ class TestAuctionSniperScoringRules(unittest.TestCase):
             df_stag = asp.evaluate_auction_pool("dummy_pool.csv")
             self.assertEqual(df_stag.iloc[0]["竞价得分"], 15)
             self.assertIn("天量分歧", df_stag.iloc[0]["竞价判定"])
+
+    def test_stale_snapshot_excluded_per_stock(self):
+        """单股快照时间戳无效（旧快照）时：不打分、数据有效=False、保留标记行；
+        同批其他时间戳正常的标的照常打分（整批有效率 7/8 ≥ 85% 时量能校验仍生效）。"""
+        codes = [f"00000{i}" for i in range(1, 9)]
+        watch_df = pd.DataFrame([
+            {"代码": c, "名称": f"S{c}", "评分": 85, "POC上沿": 10.0,
+             "流通市值": 1e10, "5日均额(万)": 10000.0}
+            for c in codes
+        ])
+        today_str = datetime.now().strftime("%Y%m%d")
+        prev_str = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
+        quotes = {}
+        for i, c in enumerate(codes):
+            ts = today_str if i < 7 else prev_str  # 最后一只用昨天的快照时间戳
+            quotes["sz" + c] = {"name": f"S{c}", "open_price": 10.2, "pre_close": 10.0,
+                                "auction_amount": 200.0, "quote_time": f"{ts}092530"}
+        with patch("pathlib.Path.exists", return_value=True), \
+             patch("pandas.read_csv", return_value=watch_df), \
+             patch("src.raw_archive.archive_auction_snapshot", return_value="dummy_snap.json"), \
+             patch.object(asp, "get_realtime_tx_quotes", return_value=quotes):
+            df = asp.evaluate_auction_pool("dummy_pool.csv")
+            self.assertEqual(len(df), 8)
+            good = df[df["代码"] == "000001"].iloc[0]
+            bad = df[df["代码"] == "000008"].iloc[0]
+            self.assertEqual(good["竞价得分"], 100)
+            self.assertTrue(good["数据有效"])
+            self.assertEqual(good["报价时间"], f"{today_str}092530")
+            self.assertEqual(bad["竞价得分"], 0)
+            self.assertFalse(bad["数据有效"])
+            self.assertIn("快照时间无效", bad["竞价判定"])
 
 
 if __name__ == "__main__":

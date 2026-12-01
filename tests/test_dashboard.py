@@ -56,6 +56,42 @@ class TestDashboard(unittest.TestCase):
         self.assertAlmostEqual(d.loc["20261012", "强信号平均净收益%"], 1.5, places=2)
         self.assertAlmostEqual(d.loc["20261013", "累计%"], 0.68, places=2)
 
+    def test_limit_down_included_in_book_stats(self):
+        # T+1 一字跌停无法卖出的账面亏损：不进可成交口径，但必须进账面口径
+        rows = pd.DataFrame([
+            {"交易日期": "20261012", "卖出日期": "20261013", "代码": "300001", "名称": "A",
+             "竞价得分": 100, "可成交状态": "可成交", "扣费净收益率%": 2.0, "交易成本(bps)": 25.0},
+            {"交易日期": "20261012", "卖出日期": "20261013", "代码": "300002", "名称": "B",
+             "竞价得分": 75, "可成交状态": "可成交", "扣费净收益率%": 1.0, "交易成本(bps)": 25.0},
+            {"交易日期": "20261012", "卖出日期": "20261013", "代码": "300003", "名称": "C",
+             "竞价得分": 100, "可成交状态": "T+1一字跌停无法卖出", "扣费净收益率%": -9.0, "交易成本(bps)": 25.0},
+        ])
+        rows.to_csv(self.tmp / "ledger_ld.csv", index=False, encoding="utf-8-sig")
+        df = self.db.load_ledger(self.tmp / "ledger_ld.csv")
+        d = self.db.daily_stats(df).set_index("T日")
+        self.assertAlmostEqual(d.loc["20261012", "平均净收益%"], 1.5, places=2)
+        self.assertAlmostEqual(d.loc["20261012", "账面平均净收益%"], -2.0, places=2)
+        self.assertEqual(d.loc["20261012", "一字跌停数"], 1)
+        self.assertAlmostEqual(d.loc["20261012", "无法成交率%"], 33.3, places=1)
+
+    def test_compound_nav_not_simple_sum(self):
+        # 每天 +10%：简单相加是 20%，复利净值是 21%；第三天 -10% 后回撤 -10%
+        rows = pd.DataFrame([
+            {"交易日期": "20261012", "卖出日期": "20261013", "代码": "300001", "名称": "A",
+             "竞价得分": 100, "可成交状态": "可成交", "扣费净收益率%": 10.0, "交易成本(bps)": 25.0},
+            {"交易日期": "20261013", "卖出日期": "20261014", "代码": "300001", "名称": "A",
+             "竞价得分": 100, "可成交状态": "可成交", "扣费净收益率%": 10.0, "交易成本(bps)": 25.0},
+            {"交易日期": "20261014", "卖出日期": "20261015", "代码": "300001", "名称": "A",
+             "竞价得分": 100, "可成交状态": "可成交", "扣费净收益率%": -10.0, "交易成本(bps)": 25.0},
+        ])
+        rows.to_csv(self.tmp / "ledger_comp.csv", index=False, encoding="utf-8-sig")
+        df = self.db.load_ledger(self.tmp / "ledger_comp.csv")
+        d = self.db.daily_stats(df).set_index("T日")
+        self.assertAlmostEqual(d.loc["20261013", "累计%"], 21.0, places=2)
+        self.assertAlmostEqual(d.loc["20261013", "最大回撤%"], 0.0, places=2)
+        self.assertAlmostEqual(d.loc["20261014", "累计%"], 8.9, places=2)
+        self.assertAlmostEqual(d.loc["20261014", "最大回撤%"], -10.0, places=2)
+
     def test_benchmark_excess(self):
         d = self.db.daily_stats(self.df, {"20261012": 0.6}).set_index("T日")
         self.assertAlmostEqual(d.loc["20261012", "超额%"], -0.5, places=2)

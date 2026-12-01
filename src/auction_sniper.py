@@ -142,6 +142,7 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
         logger.warning("竞价快照存档失败（不影响打分）: %s", e)
 
     evaluated = []
+    n_invalid_snapshot = 0
     for _, row in pool_df.iterrows():
         code = str(row["代码"]).zfill(6)
         sym = ("sh" if code.startswith("6") else "sz") + code
@@ -157,6 +158,28 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
         auction_pct = (open_p / pre_c - 1) * 100
         poc_high = float(row.get("POC上沿", 0))
         amt = q["auction_amount"]
+
+        # ---- 逐股有效性（单股时间戳校验） ----
+        # 只有当日 09:25:00–09:29:59 的快照才是集合竞价结果；旧快照、09:15–09:25 的
+        # 虚拟撮合价、09:30 后混入连续竞价的报价都不算。时间戳无效的标的直接排除：
+        # 不打分、不进结算，但保留一行标记（数据有效=False），便于看板告警和事后核对。
+        quote_time = str(q.get("quote_time", ""))
+        if not _is_auction_snapshot(quote_time, today_str):
+            n_invalid_snapshot += 1
+            evaluated.append({
+                "代码": code,
+                "名称": q.get("name", ""),
+                "昨评分": row.get("评分", 0),
+                "昨日POC上沿": poc_high,
+                "开盘价": open_p,
+                "竞价高开%": round(auction_pct, 2),
+                "竞价金额(万)": round(amt, 1),
+                "竞价判定": "快照时间无效",
+                "竞价得分": 0,
+                "报价时间": quote_time,
+                "数据有效": False,
+            })
+            continue
 
         # ---- Decision rules ----
         signals = []
@@ -220,8 +243,13 @@ def evaluate_auction_pool(pool_path=None) -> pd.DataFrame:
             "竞价金额(万)": round(amt, 1),
             "竞价判定": "+".join(signals) if signals else "表现平平",
             "竞价得分": score,
-            "数据有效": bool(_valid_window),
+            "报价时间": quote_time,
+            # 逐股有效：能走到这里的标的都通过了单股时间戳校验，不再用整批标志位冒充
+            "数据有效": True,
         })
+
+    if n_invalid_snapshot:
+        logger.warning("竞价快照时间无效，已排除 %d 只（不打分、不结算）", n_invalid_snapshot)
 
     if not evaluated:
         logger.warning("没有符合条件的标的")

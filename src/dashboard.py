@@ -1,7 +1,8 @@
 """每日跟踪看板：读取纸面交易账本，生成一个自包含的静态 HTML。
 
 输出：src/data/report/dashboard.html（+ daily_stats.csv）
-  - 每 T 日一行：可成交数、跳过数、胜率、等权平均净收益、强信号表现、中证1000 对比
+  - 每 T 日一行：可成交数、跳过数、胜率、等权平均净收益、强信号表现、中证1000 对比，
+    以及账面收益（含一字跌停无法卖出）、复利累计净值、最大回撤
   - 累计收益曲线（全池 / 强信号 / 中证1000）
   - 竞价得分分档：看收益是否随得分单调递增
   - 因子 IC：每天对候选股算 因子值 与 净收益 的 Spearman 秩相关
@@ -65,6 +66,10 @@ def load_ledger(path=None) -> pd.DataFrame:
     df["竞价得分"] = _num(df["竞价得分"]).fillna(0)
     df["扣费净收益率%"] = _num(df["扣费净收益率%"])
     df["_exec"] = df["可成交状态"].astype(str).str.startswith("可成交") & df["扣费净收益率%"].notna()
+    # _book：所有已结算且算出收益的标的（含 T+1 一字跌停无法卖出的账面亏损），
+    # 与 _exec（可成交）分开统计，避免幸存者偏差。
+    df["_book"] = df["扣费净收益率%"].notna()
+    df["_limit_down"] = df["可成交状态"].astype(str).str.startswith("T+1一字跌停")
     return df
 
 
@@ -126,7 +131,9 @@ def sniper_validity(sn: pd.DataFrame) -> Dict[str, bool]:
 
 
 def fetch_benchmark(pairs) -> Dict[str, float]:
-    """中证1000：T 日开盘 → T+1 日收盘（与策略持有区间大致对齐）。失败返回空 dict。"""
+    """中证1000：T 日开盘 → T+1 日收盘。
+    注意：策略在 T 日 09:32–09:36 按 VWAP 买入，基准从 T 日开盘起算，两者起点不同，
+    是近似对比——日线数据取不到 T 日 09:32 的指数价，无法做到完全同区间。失败返回空 dict。"""
     try:
         import akshare as ak
         idx = ak.stock_zh_index_daily(symbol=BENCH_SYMBOL)
@@ -152,21 +159,38 @@ def daily_stats(df: pd.DataFrame, bench: Optional[Dict[str, float]] = None) -> p
     rows = []
     for d, g in df.groupby("交易日期", sort=True):
         ex = g[g["_exec"]]
+        bk = g[g["_book"]]
+        ld = g[g["_limit_down"]]
         r = ex["扣费净收益率%"]
         s = ex.loc[ex["竞价得分"] >= STRONG_SCORE, "扣费净收益率%"]
+        bs = bk.loc[bk["竞价得分"] >= STRONG_SCORE, "扣费净收益率%"]
         rows.append({
             "T日": d, "卖出日": str(g["卖出日期"].iloc[0]),
             "候选": len(g), "可成交": len(ex), "跳过/未成交": len(g) - len(ex),
+            "一字跌停数": len(ld),
+            "无法成交率%": round((len(g) - len(ex)) / len(g) * 100, 1) if len(g) else None,
             "胜率%": _rate(r), "平均净收益%": _mean(r),
             "强信号数": len(s), "强信号胜率%": _rate(s), "强信号平均净收益%": _mean(s),
+            "账面胜率%": _rate(bk["扣费净收益率%"]), "账面平均净收益%": _mean(bk["扣费净收益率%"]),
+            "账面强信号平均净收益%": _mean(bs),
         })
     out = pd.DataFrame(rows)
     b = _num(out["T日"].map(bench or {}))
     out[f"{BENCH_NAME}%"] = b
     out["超额%"] = (_num(out["平均净收益%"]) - b).round(2)
-    out["累计%"] = _num(out["平均净收益%"]).fillna(0).cumsum().round(2)
-    out["强信号累计%"] = _num(out["强信号平均净收益%"]).fillna(0).cumsum().round(2)
-    out[f"{BENCH_NAME}累计%"] = b.fillna(0).cumsum().round(2) if b.notna().any() else float("nan")
+
+    def _compound(series) -> pd.Series:
+        # 累计 = 复利净值（每日收益连乘 -1），不是简单相加；
+        # 相邻两天持仓有重叠，简单相加会高估。
+        return ((1 + _num(series).fillna(0) / 100).cumprod() - 1) * 100
+
+    out["累计%"] = _compound(out["平均净收益%"]).round(2)
+    out["强信号累计%"] = _compound(out["强信号平均净收益%"]).round(2)
+    out["账面累计%"] = _compound(out["账面平均净收益%"]).round(2)
+    out[f"{BENCH_NAME}累计%"] = _compound(b).round(2) if b.notna().any() else float("nan")
+    # 最大回撤：复利净值相对历史峰值的最大跌幅（按日滚动，最后一行即全程最大回撤）
+    nav = 1 + _num(out["累计%"]) / 100
+    out["最大回撤%"] = ((nav / nav.cummax() - 1) * 100).round(2)
     return out
 
 
@@ -230,11 +254,17 @@ def factor_ic(df: pd.DataFrame, sn: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def build_alerts(daily: pd.DataFrame, validity: Dict[str, bool], ledger_dates) -> List[str]:
+def build_alerts(daily: pd.DataFrame, validity: Dict[str, bool], ledger_dates, sn: pd.DataFrame = None) -> List[str]:
     out = []
+    # 逐股无效计数：单股时间戳无效的标的已排除出打分与结算，告警要说清数量和影响
+    invalid_counts = {}
+    if sn is not None and not sn.empty and "数据有效" in sn.columns:
+        ok = sn["数据有效"].astype(str).str.lower().isin(["true", "1"])
+        invalid_counts = {d: int((~ok[sn["交易日期"] == d]).sum()) for d in sn["交易日期"].unique()}
     for d, ok in sorted(validity.items()):
         if not ok:
-            out.append(f"{d}：竞价快照有效率不足 85%，整批标记为无效，当天没有结算。")
+            n = invalid_counts.get(d, 0)
+            out.append(f"{d}：竞价快照有效率不足：{n} 只标的单股时间戳无效，已排除出打分与结算；其余标的正常结算。")
     ledger_dates = set(ledger_dates)
     last = max(ledger_dates) if ledger_dates else ""
     for d, ok in sorted(validity.items()):
@@ -266,7 +296,8 @@ td.na{color:#ced4da;text-align:right}.chart{width:100%;height:auto}.grid{stroke:
 .legend i{display:inline-block;width:12px;height:3px;margin-right:6px;vertical-align:middle}
 """
 
-SIGNED = {"平均净收益%", "强信号平均净收益%", f"{BENCH_NAME}%", "超额%", "累计%", "强信号累计%",
+SIGNED = {"平均净收益%", "强信号平均净收益%", "账面平均净收益%", "账面强信号平均净收益%",
+          f"{BENCH_NAME}%", "超额%", "累计%", "强信号累计%", "账面累计%", "最大回撤%",
           f"{BENCH_NAME}累计%", "中位数%", "按日平均%", "平均IC", "ICIR"}
 DEC3 = {"平均IC"}
 
@@ -356,6 +387,8 @@ def render_html(daily, buckets, verdict, ic, alerts, summary, cost_bps, generate
         _card("全池日均净收益", summary.get("全池日均净收益%"), signed=True),
         _card("强信号日均净收益", summary.get("强信号日均净收益%"), signed=True),
         _card("全池累计", summary.get("累计%"), signed=True),
+        _card("账面累计", summary.get("账面累计%"), signed=True),
+        _card("最大回撤", summary.get("最大回撤%"), signed=True),
         _card(f"相对{BENCH_NAME}累计超额", summary.get("累计超额%"), signed=True),
     ])
     banner = (f'<div class="banner">样本仅 {n_days} 个交易日，至少攒够 {MIN_DAYS} 个交易日再判断策略好坏。'
@@ -378,8 +411,8 @@ def render_html(daily, buckets, verdict, ic, alerts, summary, cost_bps, generate
 <div class="muted">更新于 {html.escape(generated_at)} · 每天 16:00 结算后自动更新</div>
 <details><summary>这是什么、怎么看</summary><ul>
 <li><b>口径：</b>每个 T 日按 09:25 竞价得分选出候选股，T 日 09:32–09:36 按 VWAP 买入，T+1 日收盘卖出；收益已扣 {cost}bps 交易成本。</li>
-<li><b>每日收益</b> = 当天所有可成交标的的等权平均；<b>累计</b> = 每日收益简单累加（相邻两天持仓有重叠，不是复利净值）。强信号指竞价得分 ≥{STRONG_SCORE}。</li>
-<li><b>{BENCH_NAME}</b>：同期 T 日开盘 → T+1 日收盘的指数涨跌，用来判断是不是只是跟着大盘涨跌。</li>
+<li><b>每日收益</b> = 当天所有可成交标的的等权平均；<b>账面收益</b> = 含 T+1 一字跌停无法卖出在内的全部已结算标的（看真实回撤，别只看可成交的）。<b>累计</b> = 复利净值（每日收益连乘 -1），不是简单相加；<b>最大回撤</b> = 复利净值相对历史峰值的最大跌幅。强信号指竞价得分 ≥{STRONG_SCORE}。</li>
+<li><b>{BENCH_NAME}</b>：同期 T 日开盘 → T+1 日收盘的指数涨跌，用来判断是不是只是跟着大盘涨跌。注意策略买入在 T 日 09:32–09:36 VWAP，与基准的 T 日开盘起点不同，是近似对比。</li>
 <li><b>得分分档：</b>好的打分应该让高分档的「按日平均」收益更高。</li>
 <li><b>因子 IC：</b>每天对可成交的候选股计算 因子值 与 净收益 的 Spearman 秩相关（≥{MIN_IC_STOCKS} 只才算）。平均 IC 长期 &gt; 0.03 且 IC&gt;0 占比 &gt; 55% 才算有用。</li>
 <li>红色为正、绿色为负（A 股习惯）。原始明细见 <code>src/data/trade/paper_trading_ledger.csv</code>。</li>
@@ -422,7 +455,7 @@ def build_dashboard(with_benchmark: bool = True, ledger_path=None, trade_dir=Non
         ledger_dates = list(df["交易日期"].unique())
         verdict = bucket_verdict(buckets, len(daily))
         ex = df[df["_exec"]]
-        excess = _num(daily["超额%"]).dropna()
+        bench_cum = daily[f"{BENCH_NAME}累计%"].dropna()
         summary = {
             "交易日数": len(daily),
             "可成交笔数": int(len(ex)),
@@ -430,11 +463,14 @@ def build_dashboard(with_benchmark: bool = True, ledger_path=None, trade_dir=Non
             "全池日均净收益%": _mean(_num(daily["平均净收益%"])),
             "强信号日均净收益%": _mean(_num(daily["强信号平均净收益%"])),
             "累计%": float(daily["累计%"].iloc[-1]),
-            "累计超额%": round(float(excess.sum()), 2) if len(excess) else None,
+            "账面累计%": float(daily["账面累计%"].iloc[-1]),
+            "最大回撤%": float(daily["最大回撤%"].iloc[-1]),
+            # 累计超额 = 复利累计之差（策略累计 − 基准累计），不再是每日超额简单相加
+            "累计超额%": round(float(daily["累计%"].iloc[-1] - bench_cum.iloc[-1]), 2) if len(bench_cum) else None,
         }
         if "交易成本(bps)" in df.columns:
             cost_bps = float(_num(df["交易成本(bps)"]).median())
-    alerts = build_alerts(daily, validity, ledger_dates)
+    alerts = build_alerts(daily, validity, ledger_dates, sn)
     text = render_html(daily, buckets, verdict, ic, alerts, summary, cost_bps,
                        datetime.now().strftime("%Y-%m-%d %H:%M"))
     out.write_text(text, encoding="utf-8")

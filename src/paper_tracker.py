@@ -69,6 +69,10 @@ SLIPPAGE_BPS = float(os.environ.get("SLIPPAGE_BPS", 15.0))
 # 综合交易成本率: 佣金*2 + 印花税 + 滑点
 TOTAL_COST_RATE = (COMMISSION_BPS * 2 + STAMP_TAX_BPS + SLIPPAGE_BPS) / 10000.0
 
+# 策略口径版本：写进每笔结算记录，便于区分不同口径的历史数据。
+# 1.1.0 = 统计口径修正版（一字跌停亏损纳入账面收益、逐股竞价快照校验、复利净值）。
+STRATEGY_VERSION = "1.1.0"
+
 DATA_DIR = project_root / "src" / "data"
 TRADE_DIR = DATA_DIR / "trade"
 LEDGER_PATH = TRADE_DIR / "paper_trading_ledger.csv"
@@ -107,7 +111,7 @@ LEDGER_COLUMNS = [
     "交易日期", "卖出日期", "代码", "名称", "竞价得分", "买入价来源", "T日开盘价", "买入价(VWAP)",
     "T+1开盘价", "T+1收盘卖出价", "T+1日内最高", "T+1日内最低", "可成交状态",
     "开盘卖出收益%", "收盘卖出毛收益%", "交易成本(bps)", "扣费净收益率%",
-    "日内最大浮盈%", "日内最大浮亏%", "胜负", "日线来源",
+    "日内最大浮盈%", "日内最大浮亏%", "胜负", "日线来源", "策略版本", "数据质量",
 ]
 
 _MINUTE_CACHE: Dict[str, pd.DataFrame] = {}
@@ -347,6 +351,8 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
             "T日开盘价": round(bar_t["open"], 4) if bar_t else None,
             "可成交状态": f"跳过:{reason}",
             "胜负": "未成交",
+            "策略版本": STRATEGY_VERSION,
+            "数据质量": "缺失",
         })
 
     for _, row in sniper_df.iterrows():
@@ -412,6 +418,9 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
         open_return = (open_t1 - buy_vwap) / buy_vwap  # 开盘即卖
         max_gain = (high_t1 - buy_vwap) / buy_vwap
         max_loss = (low_t1  - buy_vwap) / buy_vwap
+        daily_source = f"{bar_t.get('source', '东财')}/{bar_t1.get('source', '东财')}"
+        # 数据质量：T 日或 T+1 日的日线若有一日是用分钟线拼出来的，标为部分回退
+        data_quality = "分钟线拼日线" if "分钟线" in daily_source else "完整"
 
         settlement_rows.append({
             "交易日期":        trade_date,
@@ -434,7 +443,9 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
             "日内最大浮盈%":   round(max_gain * 100, 2),
             "日内最大浮亏%":   round(max_loss * 100, 2),
             "胜负":            "盈利" if net_return > 0 else ("亏损" if net_return < 0 else "持平"),
-            "日线来源":        f"{bar_t.get('source', '东财')}/{bar_t1.get('source', '东财')}",
+            "日线来源":        daily_source,
+            "策略版本":        STRATEGY_VERSION,
+            "数据质量":        data_quality,
         })
 
     if not settlement_rows:
@@ -451,6 +462,12 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
     avg_net_ret     = exec_df["扣费净收益率%"].mean() if total_exec > 0 else 0.0
     strong_win_rate = ((strong_df["扣费净收益率%"] > 0).sum() / len(strong_df) * 100) if len(strong_df) > 0 else 0.0
     strong_avg_ret  = strong_df["扣费净收益率%"].mean() if len(strong_df) > 0 else 0.0
+    # 账面口径：所有已结算且算出收益的标的（含 T+1 一字跌停无法卖出的账面亏损），
+    # 与“可成交”口径分开展示，避免只看可成交标的带来的幸存者偏差。
+    book_df = res_df[res_df["扣费净收益率%"].notna()]
+    limit_down_count = int(res_df["可成交状态"].astype(str).str.startswith("T+1一字跌停").sum())
+    book_avg_ret = book_df["扣费净收益率%"].mean() if len(book_df) > 0 else 0.0
+    book_win_rate = ((book_df["扣费净收益率%"] > 0).sum() / len(book_df) * 100) if len(book_df) > 0 else 0.0
 
     print("\n" + "=" * 70)
     print(f"=== [{trade_date}→{exit_date}] 纸面交易 T+1 结算报告 ===")
@@ -460,6 +477,7 @@ def evaluate_day_settlement(trade_date: str = None) -> pd.DataFrame:
     skip_desc = "，".join(f"{k} {v} 只" for k, v in skip_counts.items()) or "无"
     print(f"跳过: {sum(skip_counts.values())} 只（{skip_desc}）")
     print(f"全池平均净收益: {avg_net_ret:+.2f}% | 全池胜率: {win_rate:.1f}%")
+    print(f"账面平均净收益（含一字跌停）: {book_avg_ret:+.2f}% | 账面胜率: {book_win_rate:.1f}% | 一字跌停无法卖出: {limit_down_count} 只")
     print(f"强信号(≥75分): {len(strong_df)} 只 | 强信号胜率: {strong_win_rate:.1f}% | 强信号平均净收益: {strong_avg_ret:+.2f}%")
     print("=" * 70)
     if not strong_df.empty:
