@@ -192,6 +192,33 @@ def root():
         "docs_url": "/docs"
     }
 
+def _load_saved_sniper_result():
+    """读取 09:25 定时任务已存盘的竞价决断结果。
+
+    只有当日的存盘结果才可用（报价时间前 8 位 == 今天），且其中须有有效行；
+    文件缺失/损坏/非当日/全无效时返回 None，调用方继续用现抓结果。
+    """
+    latest = project_root / "src" / "data" / "trade" / "sniper_result_latest.csv"
+    if not latest.exists():
+        return None
+    try:
+        saved = pd.read_csv(latest, encoding="utf-8-sig")
+    except Exception:
+        return None
+    if saved.empty or "数据有效" not in saved.columns or "报价时间" not in saved.columns:
+        return None
+    quote_date = str(saved.iloc[0]["报价时间"])[:8]
+    if quote_date != datetime.now().strftime("%Y%m%d"):
+        return None
+    valid = saved["数据有效"].astype(str).str.lower().isin(["true", "1"])
+    if not bool(valid.any()):
+        return None
+    # 与现抓结果对齐：代码统一为 6 位字符串（read_csv 会把纯数字代码读成 int）
+    if "代码" in saved.columns:
+        saved["代码"] = saved["代码"].astype(str).str.zfill(6)
+    return saved
+
+
 @app.get("/api/snipe", summary="09:25 集合竞价狙击决断 (Agent 核心工具)", dependencies=[Depends(verify_api_auth)])
 def api_snipe(pool_date: Optional[str] = Query(None, description="指定历史池日期(如 20261012)，默认读取最新池")):
     """
@@ -199,6 +226,8 @@ def api_snipe(pool_date: Optional[str] = Query(None, description="指定历史�
     - 秒级抓取池内所有股票腾讯 09:25 开盘快照 (内置广播等待保护机制)
     - 验证三大决断：开在 POC 上沿、金额抢筹达标、良性高开区间
     - 评分 >= 75 即为确定性较强的竞价异动买点
+    - 09:30 后现抓快照失效时，返回今早 09:25 定时任务已存盘的结果
+     （响应带 source=saved_09:25_result 注明），而不是全 0 分的无效快照
     """
     target_pool = None
     if pool_date:
@@ -210,6 +239,27 @@ def api_snipe(pool_date: Optional[str] = Query(None, description="指定历史�
         target_pool = history_path
 
     df = evaluate_auction_pool(pool_path=target_pool)
+    live_valid = (
+        not df.empty
+        and "数据有效" in df.columns
+        and bool(df["数据有效"].astype(str).str.lower().isin(["true", "1"]).any())
+    )
+    if not live_valid and pool_date is None:
+        # 09:30 后现抓快照已失效（或尚未到 09:25）：返回今早 09:25 定时任务
+        # 已存盘的决断结果，而不是全 0 分的无效快照。
+        saved = _load_saved_sniper_result()
+        if saved is not None:
+            records = saved.to_dict(orient="records")
+            strong = [r for r in records if r.get("竞价得分", 0) >= 75]
+            return {
+                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "total_evaluated": len(records),
+                "strong_signal_count": len(strong),
+                "strong_signals": strong,
+                "all_rankings": records,
+                "source": "saved_09:25_result",
+                "message": "集合竞价窗口已过（09:30 后现抓快照失效），返回今早 09:25 定时任务已存盘的决断结果",
+            }
     if df.empty:
         return {
             "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
